@@ -217,12 +217,17 @@ def wait_until_readable(window):
     """Ready to start: page readable, and no form or box left open by an
     earlier attempt (they cover the page and block every click)."""
     _wait_page_loaded(window)
+    _close_boxes(window)
+
+
+def _close_boxes(window, wait=1.0):
+    """Cancel every form or box left open, topmost first."""
     for _ in range(4):
         box = _in_portals(window, lambda n: n.ControlTypeName == "CustomControl" and visible(n)
                           and _button(n, "Cancel") is not None)
         if box is None:
             return
-        _invoke(_button(box, "Cancel"), 1.0)
+        _invoke(_button(box, "Cancel"), wait)
 
 
 def _open_employees_item(window, item, arrived):
@@ -328,6 +333,11 @@ def _portals(window):
     if MAC:
         # The Mac tree may leave out the wrapper Windows shows: the portals'
         # parent is whichever node has the "app" element as a child.
+        # While a form is open the page holds nothing but that form (the
+        # rest is hidden), so with no "app" anywhere the page itself holds
+        # the portals (seen 2026-12-05: the form taken for the holder and
+        # searched for itself - not found, left open over the calendar).
+        holder = doc
         for cand in [doc] + kids:
             if any(c.AutomationId == "app" for c in cand.GetChildren()):
                 holder = cand
@@ -422,6 +432,20 @@ def select_creator(window, code):
 # --- reading the week -----------------------------------------------------------
 
 def _header(window):
+    try:
+        return _header_once(window)
+    except InflowwError:
+        if not MAC:
+            raise
+    # On a Mac an open form hides the calendar from accessibility, and a
+    # form caught mid-zoom can be left open where the code cannot see it:
+    # Esc closes it.
+    auto.SendKeys("{Esc}", waitTime=0.8)
+    _close_boxes(window, 0.6)
+    return _header_once(window)
+
+
+def _header_once(window):
     """[(left, day_number, day_name)] for the 7 columns left to right, plus
     the header's (top, bottom).
 
@@ -436,7 +460,9 @@ def _header(window):
         node = find(window, lambda n: n.ControlTypeName == "TextControl" and name_of(n) == day
                     and visible(n) and rect(n)[1] - _y0(window) > 300)
         if node is None:
-            raise InflowwError("could not read the week header on the Shift schedule page")
+            boxes = [name_of(n)[:40] for p in _portals(window) for n in [find(p, _is_form, 8)] if n is not None]
+            raise InflowwError("could not read the week header on the Shift schedule page"
+                               + (f" (a box is open: {', '.join(boxes)})" if boxes else ""))
         l, t, r, b = rect(node)
         # The day number is usually bare ("29", "01"); take the last 1-2
         # digit number in the text in case a month shows ("Dec 1").
@@ -708,8 +734,11 @@ def _read_more(window, group):
 # --- deleting -------------------------------------------------------------------
 
 def _dialog(window, title_prefix):
+    # On a Mac a small 140x120 "Create shift(s)" popup by a day box passed
+    # for the form (seen 2026-12-05); the form itself is ~700 wide.
+    small = 250 if MAC and title_prefix.startswith("Create shift") else 0
     return _in_portals(window, lambda n: n.ControlTypeName == "CustomControl" and visible(n)
-                and name_of(n).startswith(title_prefix))
+                and name_of(n).startswith(title_prefix) and rect(n)[2] - rect(n)[0] > small)
 
 
 def _settled(node, timeout=1.5):
@@ -721,12 +750,16 @@ def _settled(node, timeout=1.5):
     # Positions are updated in bursts, so two equal readings close together
     # prove nothing: wait out most of the animation, then compare readings
     # further apart.
+    # The box itself is watched too: a title read mid-zoom once passed as
+    # settled and the form was used at 140x120 (seen 2026-12-05) - presets
+    # missed, Cancel missed, the form left open over the calendar.
     time.sleep(0.3)
-    deadline, last = time.time() + timeout, None
+    deadline, last, same = time.time() + max(timeout, 2.5), None, 0
     while time.time() < deadline:
         probe = find(node, lambda n: n.ControlTypeName == "TextControl" and name_of(n), 6) or node
-        now = rect(probe)
-        if now == last and now[2] - now[0] > 20:
+        now = (rect(node), rect(probe))
+        same = same + 1 if now == last else 0
+        if same >= 2 and now[0][2] - now[0][0] > 250 and now[1][2] - now[1][0] > 20:
             break
         last = now
         time.sleep(0.15)
@@ -1079,7 +1112,18 @@ def _mac_popup(window, field_rect):
     """The (top, bottom) of the dropdown list just opened under or over
     `field_rect`, found by hit-testing (macOS only, see mac_auto)."""
     l, t, r, b = field_rect
-    return wait_for(lambda: auto.hidden_popup(auto.handle_pid(window.NativeWindowHandle), l + 25, t, b), 2.0, poll=0.15)
+    pid = auto.handle_pid(window.NativeWindowHandle)
+    # A list opened ABOVE the field shrinks as typing filters it, so its
+    # top (where the first row is clicked) moves: wait until two readings
+    # agree (picks of active employees failed as "not an option").
+    last = [None]
+
+    def steady():
+        now = auto.hidden_popup(pid, l + 25, t, b)
+        same = now is not None and now == last[0]
+        last[0] = now
+        return now if same else None
+    return wait_for(steady, 2.5, poll=0.2) or last[0]
 
 
 def _selector_rect(node):
@@ -1107,19 +1151,27 @@ def _mac_pick(window, dlg, label, field, typed, tag_matches, tries=4):
     wrong one taken off again with the tag's x. Returns the tag's text."""
     box = _selector_rect(field)
     top = box[1]
-    for k in range(tries):
+    row = 0                                          # the next row to try
+    for k in range(tries + 1):
         click((box[0] + 40, (box[1] + box[3]) // 2), 0.15)
         auto.SendKeys("{Ctrl}a{Delete}", waitTime=0.1)
         before = _row_texts(dlg, top)
         type_text(typed, 0.7)                        # the list filters as it is typed
         popup = _mac_popup(window, box)
+        _trace("pick", typed, "try", k, "box", box, "popup", popup, "before", before)
         if popup is None:
+            # The first click can just close a date picker left open by
+            # _set_date (seen 2026-12-05): click the field again.
+            continue
+        y = popup[0] + _FIRST_ROW + _ROW * row
+        row += 1
+        if row > tries:
             break
-        y = popup[0] + _FIRST_ROW + _ROW * k
         if y > popup[1] - 8:
             break
         click((box[0] + 40, y), 0.4)
         after = _row_texts(dlg, top)
+        _trace("   clicked y", y, "after", after)
         hit = next((t for t in after if tag_matches(t) and t not in before), None)
         if hit is not None:
             return hit
@@ -1241,6 +1293,11 @@ def _click_preset(dlg, start, end):
     only counts as clickable when it sits fully between the arrows.
     """
     dl, dt, dr, db = rect(dlg)
+    if MAC:
+        # The chips can arrive a moment after the form (seen on the first
+        # form of a run) - without them the time picker is needed, which a
+        # Mac cannot read while the form is open.
+        wait_for(lambda: _presets(dlg), 2.0, poll=0.1)
     for _ in range(10):
         presets = _presets(dlg)
         match = next((g for s, e, g in presets if (s, e) == (start, end)), None)
@@ -1392,30 +1449,62 @@ def create_shift(window, code, creator_label, group, sunday, crosses, dry_fill=F
         before = set(_portal_texts(window))
         _invoke(_button(dlg, "OK"), 1.5, 'the form\'s "OK" button')
 
-        def after_ok():
-            if _dialog(window, "Create shift") is None:
-                return "closed"
-            if _confirm_button(window) is not None:
-                return "confirm"
-            return None
-
-        state = wait_for(after_ok, 8)
-        if state == "confirm":
-            # "Shift assignment details: Employee X isn't currently assigned
-            # to JBR. Scheduling them for this shift will grant them access
-            # to the Creator." - Confirm is what we want.
-            _invoke(_confirm_button(window), 1.5, '"Confirm"')
-            state = wait_for(lambda: _dialog(window, "Create shift") is None and "closed", 8)
+        state = _after_ok(window, poll=0.25, confirm_wait=1.5)
         if state != "closed":
             said = [t for t in _portal_texts(window) if t not in before]
             raise ShiftRejected(group["employee"], said)
         return creator_label
     finally:
+        if MAC and not keep_open:
+            _close_boxes(window, 0.8)
         still = None if keep_open else _dialog(window, "Create shift")
         if still is not None:
             cancel = _button(still, "Cancel")
             if cancel is not None:
                 _invoke(cancel, 0.8)
+
+
+def _after_ok(window, poll, confirm_wait):
+    """After the form's OK: "closed" once the form is gone - answering
+    Infloww's "Shift assignment details" box with Confirm on the way ("X
+    isn't currently assigned to JBR. Scheduling them for this shift will
+    grant them access to the Creator." - Confirm is what we want) - else
+    None (the form stayed open).
+
+    The box is looked for first: on a Mac it hides the form under it from
+    accessibility, so "form gone" alone would also be true while the box
+    waits for an answer (seen 2026-12-05: shifts logged as created that
+    were never saved, the box left open and the calendar unreadable)."""
+    def look():
+        if _confirm_button(window) is not None:
+            return "confirm"
+        if _dialog(window, "Create shift") is None:
+            return "closed"
+        return None
+
+    def gone_for_good(watch):
+        # The box may still be on its way in: on a Mac the form leaves the
+        # tree at once on OK and the box comes ~0.7 s later (seen
+        # 2026-12-05), so watch a while before believing "closed".
+        if not MAC:
+            return True
+        end = time.time() + watch
+        while time.time() < end:
+            time.sleep(0.1)
+            if _confirm_button(window) is not None or _dialog(window, "Create shift") is not None:
+                return False
+        return True
+
+    state = wait_for(look, 8, poll=poll)
+    if state == "closed" and not gone_for_good(1.5):
+        state = "confirm" if _confirm_button(window) is not None else None
+    if state == "confirm":
+        _invoke(_confirm_button(window), confirm_wait, '"Confirm"')
+        state = wait_for(lambda: _confirm_button(window) is None
+                         and _dialog(window, "Create shift") is None and "closed", 8, poll=poll)
+        if state == "closed" and not gone_for_good(0.4):
+            state = None
+    return state
 
 
 def _portal_texts(window):
@@ -1569,6 +1658,36 @@ def _open_form_on_day(window, day):
     raise InflowwError(f"clicking {DAY_NAMES[day % 7]}'s empty space did not open Create shift(s)")
 
 
+def _check_form_dates(dlg, first, crosses):
+    """The form opened from a day box takes that box's LABEL date, and the
+    labels can move a day while a run goes on (seen 2026-12-05 on a Mac: a
+    Mon-Fri shift saved from Sunday - Infloww always makes the start date's
+    shift, whatever days are ticked). So check the dates and set them if
+    they are off."""
+    dates = sorted([n for n in find_all(dlg, lambda n: n.ControlTypeName == "EditControl"
+                                        and visible(n) and _ISO_DATE.match(_edit_value(n) or ""))],
+                   key=lambda n: (rect(n)[1], rect(n)[0]))[:2]
+    if len(dates) != 2:
+        raise InflowwError("could not find the shift's start and end dates")
+    end = first + datetime.timedelta(days=1 if crosses else 0)
+    if _edit_value(dates[0]) != first.isoformat():
+        _set_date(dates[0], first.isoformat())
+    if _edit_value(dates[1]) != end.isoformat():
+        _set_date(dates[1], end.isoformat())
+    wrong = [f"{what} shows {_edit_value(box)}, not {day.isoformat()}"
+             for what, box, day in (("start date", dates[0], first), ("end date", dates[1], end))
+             if _edit_value(box) != day.isoformat()]
+    if wrong:
+        raise InflowwError("; ".join(wrong))
+
+
+def _trace(*a):
+    import os
+    if os.environ.get("ILTC_TRACE"):
+        with open(os.environ["ILTC_TRACE"], "a") as f:
+            f.write(time.strftime("%H:%M:%S ") + " ".join(str(x) for x in a) + "\n")
+
+
 def create_shift_fast(window, group, sunday, crosses):
     """One weekly-repeating shift, from the creator's row: `group` =
     {employee, start, end, days}. Repeats on its days and ends on the
@@ -1579,7 +1698,20 @@ def create_shift_fast(window, group, sunday, crosses):
         _invoke(_button(leftover, "Cancel"), 0.8)
     dlg = _open_form_on_day(window, group["days"][0])
     try:
-        if not _click_preset(dlg, group["start"], group["end"]):
+        if MAC and not _click_preset(dlg, group["start"], group["end"]):
+            # The time picker cannot be read on a Mac while the form is
+            # open, so open the form again instead (seen once 2026-12-05:
+            # no presets found on a form that had them when reopened).
+            seen = [f"{s}-{e}" for s, e, _ in _presets(dlg)]
+            _trace("no preset", group, "seen", seen, "dlg", rect(dlg), name_of(dlg)[:30])
+            _close_boxes(window, 0.6)
+            _trace("after close: form still there =", _dialog(window, "Create shift") is not None)
+            dlg = _open_form_on_day(window, group["days"][0])
+            if not _click_preset(dlg, group["start"], group["end"]):
+                seen += [f"{s}-{e}" for s, e, _ in _presets(dlg)]
+                raise InflowwError(f"no blue {group['start']}-{group['end']} time button on the form"
+                                   f" (found: {', '.join(seen) or 'none'})")
+        elif not MAC and not _click_preset(dlg, group["start"], group["end"]):
             # No blue button for these times: set them by hand.
             combos = sorted([n for n in find_all(dlg, lambda n: n.ControlTypeName == "ComboBoxControl"
                                                  and visible(n))], key=lambda n: (rect(n)[1], rect(n)[0]))[:2]
@@ -1590,6 +1722,8 @@ def create_shift_fast(window, group, sunday, crosses):
                                                     and visible(n) and _ISO_DATE.match(_edit_value(n) or ""))],
                                key=lambda n: (rect(n)[1], rect(n)[0]))
                 _set_date(dates[1], (sunday + datetime.timedelta(days=group["days"][0] + 1)).isoformat())
+        if MAC:
+            _check_form_dates(dlg, sunday + datetime.timedelta(days=group["days"][0]), crosses)
         who = norm_name(group["employee"])
         try:
             _pick_option(window, dlg, "Employee(s)", group["employee"],
@@ -1630,21 +1764,15 @@ def create_shift_fast(window, group, sunday, crosses):
             _set_date(until, (sunday + datetime.timedelta(days=last)).isoformat())
         _invoke(_button(dlg, "OK"), 0.05, 'the form OK button')
 
-        def after_ok():
-            if _dialog(window, "Create shift") is None:
-                return "closed"
-            if _confirm_button(window) is not None:
-                return "confirm"
-            return None
-
-        state = wait_for(after_ok, 8, poll=0.08)
-        if state == "confirm":
-            _invoke(_confirm_button(window), 0.05, '"Confirm"')
-            state = wait_for(lambda: _dialog(window, "Create shift") is None and "closed", 8, poll=0.08)
+        state = _after_ok(window, poll=0.08, confirm_wait=0.05)
         if state != "closed":
             said = [t for t in _portal_texts(window) if _NOTICE.search(t)]
             raise ShiftRejected(group["employee"], said)
     finally:
-        still = _dialog(window, "Create shift")
-        if still is not None and _button(still, "Cancel") is not None:
-            _invoke(_button(still, "Cancel"), 0.6)
+        if MAC:
+            # A box left over the form (Confirm) hides the form on a Mac.
+            _close_boxes(window, 0.6)
+        else:
+            still = _dialog(window, "Create shift")
+            if still is not None and _button(still, "Cancel") is not None:
+                _invoke(_button(still, "Cancel"), 0.6)

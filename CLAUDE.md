@@ -87,6 +87,22 @@ testing: `schedule_worker.py --pick job.json` (read the site) and
   (_set_time, used only when no blue preset matches) is not ported.
 - Forms zoom open; _settled waits before reading positions on a Mac.
 - Weekday ticks are read from the button's "_active_" CSS class, not pixels.
-- Verified 2026-12-05: site read, Preview, shift reading incl. "+N more",
-  fast-create form fill up to OK, delete up to the confirm box. A real Run
-  (OK/Delete pressed) has not been done on the Mac yet.
+- The "Shift assignment details" Confirm box (employee not yet on the
+  creator) hides the form from accessibility and comes ~0.7 s after OK, so
+  _after_ok watches 1.5 s before believing the form closed (else shifts are
+  logged as created but never saved). With no blue preset, the Mac reopens
+  the form once instead of using the time picker.
+- While a form is open the page's tree holds ONLY that form (no "app"
+  element), so _portals then uses the page itself as the holder. A small
+  140x120 "Create shift(s)" popup by a day box is not the form (_dialog
+  wants it wider than 250 on a Mac). If the calendar can't be read, _header
+  presses Esc and closes boxes once before giving up.
+- The employee list opens above the field and shrinks as typing filters it:
+  _mac_popup waits for two equal readings. A first click on the field may
+  only close a date picker left open by _set_date, so _mac_pick clicks again.
+- ILTC_TRACE=<file> makes infloww_core._trace log create/pick details.
+- Verified 2026-12-05: accounts 29-33 cleared and rebuilt from the site
+  (all five read back right after a few passes; ~95 s per account from
+  empty). Earlier: a real Run on Zoey (UTC+01:00) - delete all future,
+  repeat and one-day creates, next-Sunday Main - read back matching the
+  site.
