@@ -467,6 +467,8 @@ def bring_to_front(handle):
     if not item:
         return False
     w, pid = item
+    if frontmost_pid() == pid and not _ax(w, "AXMinimized"):
+        return True                     # already in front: no 0.15s wait
     for _ in range(3):
         if _ax(w, "AXMinimized"):
             AXUIElementSetAttributeValue(w, "AXMinimized", False)
@@ -634,9 +636,13 @@ def hidden_popup(pid, x, top, bottom, reach=450):
         first = next((y for y in range(int(start), int(start) + 10 * step, step) if _over_page(app, x, y)), None)
         if first is None:
             continue
-        y = first
-        while abs(y - first) < reach and _over_page(app, x, y + step):
-            y += step
+        # Big steps, then point by point at the edge: hit-tests cost a
+        # few ms each and the list is ~300 points tall.
+        y, big = first, step * 4
+        while abs(y - first) < reach and _over_page(app, x, y + big):
+            y += big
+        while abs(y - first) < reach and _over_page(app, x, y + step // abs(step)):
+            y += step // abs(step)
         lo, hi = sorted((first, y))
         if hi - lo > 20 and (best is None or hi - lo > best[1] - best[0]):
             best = (lo, hi)

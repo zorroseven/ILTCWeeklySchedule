@@ -753,7 +753,7 @@ def _settled(node, timeout=1.5):
     # The box itself is watched too: a title read mid-zoom once passed as
     # settled and the form was used at 140x120 (seen 2026-12-05) - presets
     # missed, Cancel missed, the form left open over the calendar.
-    time.sleep(0.3)
+    time.sleep(0.2)
     deadline, last, same = time.time() + max(timeout, 2.5), None, 0
     while time.time() < deadline:
         probe = find(node, lambda n: n.ControlTypeName == "TextControl" and name_of(n), 6) or node
@@ -762,8 +762,12 @@ def _settled(node, timeout=1.5):
         if same >= 2 and now[0][2] - now[0][0] > 250 and now[1][2] - now[1][0] > 20:
             break
         last = now
-        time.sleep(0.15)
+        time.sleep(0.1)
     return node
+
+
+class _NoConfirm(InflowwError):
+    pass
 
 
 def _confirm_delete(window, only_this=False):
@@ -774,7 +778,7 @@ def _confirm_delete(window, only_this=False):
         edit = _dialog(window, "Edit shift")
         if edit is not None:
             _invoke(_button(edit, "Cancel"))
-        raise InflowwError("the delete confirmation did not appear")
+        raise _NoConfirm("the delete confirmation did not appear")
     if not only_this:
         # Default is "This shift only". A plain click on the radio did not
         # register (every "all future" deleted one day - seen 2026-11-15),
@@ -852,8 +856,26 @@ def delete_shift(window, shift, only_this=False):
     # Look for a card first whatever `where` said: once other shifts are
     # deleted, one that was behind "+N more" moves out into a card.
     card = _find_card(window, shift)
-    if card is not None:
-        l, t, r, b = rect(card)
+    for attempt in range(2):
+        if card is None:
+            break
+        try:
+            return _delete_from_card(window, shift, card, only_this)
+        except _NoConfirm:
+            # The delete icon click missed (the details popup moved or
+            # closed on the way there): try once more from the card.
+            if attempt:
+                raise
+            auto.MoveTo(*center(card), moveSpeed=1, waitTime=0.1)
+            card = _find_card(window, shift)
+            if card is None:
+                return                     # it went after all
+    _more_delete(window, shift, only_this)
+
+
+def _delete_from_card(window, shift, card, only_this):
+    l, t, r, b = rect(card)
+    if True:
         who = norm_name(shift["employee"])
         tip = None
         for _ in range(2):
@@ -875,6 +897,17 @@ def delete_shift(window, shift, only_this=False):
             tip = None
         if tip is None:
             raise InflowwError(f"hovering {shift['employee']}'s shift did not open its details")
+        if MAC:
+            # The details popup slides in: clicking its icons before it
+            # stops moving missed ("the delete confirmation did not
+            # appear", seen 2026-12-05).
+            last = None
+            for _ in range(10):
+                now = rect(tip)
+                if now == last:
+                    break
+                last = now
+                time.sleep(0.08)
         tl, tt, tr, tb = rect(tip)
         icons = sorted([n for n in find_all(tip, lambda n: n.ControlTypeName == "ImageControl"
                                             and visible(n), 6) if rect(n)[1] < tt + 45],
@@ -883,7 +916,9 @@ def delete_shift(window, shift, only_this=False):
             raise InflowwError("no delete icon in the shift's details")
         click(icons[-2], 0.2)          # edit, delete, close
         _confirm_delete(window, only_this)
-        return
+
+
+def _more_delete(window, shift, only_this):
     group = _find_more_group(window, shift["day"])
     if group is None:
         raise ShiftGone(f"{shift['employee']}'s shift on {DAY_NAMES[shift['day'] % 7]} is already gone")
@@ -1123,7 +1158,7 @@ def _mac_popup(window, field_rect):
         same = now is not None and now == last[0]
         last[0] = now
         return now if same else None
-    return wait_for(steady, 2.5, poll=0.2) or last[0]
+    return wait_for(steady, 2.5, poll=0.12) or last[0]
 
 
 def _selector_rect(node):
@@ -1156,7 +1191,7 @@ def _mac_pick(window, dlg, label, field, typed, tag_matches, tries=4):
         click((box[0] + 40, (box[1] + box[3]) // 2), 0.15)
         auto.SendKeys("{Ctrl}a{Delete}", waitTime=0.1)
         before = _row_texts(dlg, top)
-        type_text(typed, 0.7)                        # the list filters as it is typed
+        type_text(typed, 0.25)                       # the list filters as it is typed
         popup = _mac_popup(window, box)
         _trace("pick", typed, "try", k, "box", box, "popup", popup, "before", before)
         if popup is None:
@@ -1169,7 +1204,7 @@ def _mac_pick(window, dlg, label, field, typed, tag_matches, tries=4):
             break
         if y > popup[1] - 8:
             break
-        click((box[0] + 40, y), 0.4)
+        click((box[0] + 40, y), 0.25)
         after = _row_texts(dlg, top)
         _trace("   clicked y", y, "after", after)
         hit = next((t for t in after if tag_matches(t) and t not in before), None)
@@ -1198,11 +1233,11 @@ def _mac_choose(window, dlg, node, want):
     checking the box's text after each."""
     box = _selector_rect(node)
     for row in (1, 0, 2, 3):
-        click((box[0] + 40, (box[1] + box[3]) // 2), 0.4)
+        click((box[0] + 40, (box[1] + box[3]) // 2), 0.15)
         popup = _mac_popup(window, box)
         if popup is None:
             raise InflowwError(f'the list for "{want}" did not open')
-        click((box[0] + 40, popup[0] + 4 + 16 + 32 * row), 0.4)
+        click((box[0] + 40, popup[0] + 4 + 16 + 32 * row), 0.15)
         if wait_for(lambda: find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
                                  and name_of(n) == want), 1.0, poll=0.1):
             return
@@ -1496,7 +1531,7 @@ def _after_ok(window, poll, confirm_wait):
         return True
 
     state = wait_for(look, 8, poll=poll)
-    if state == "closed" and not gone_for_good(1.5):
+    if state == "closed" and not gone_for_good(1.0):
         state = "confirm" if _confirm_button(window) is not None else None
     if state == "confirm":
         _invoke(_confirm_button(window), confirm_wait, '"Confirm"')
@@ -1696,7 +1731,10 @@ def create_shift_fast(window, group, sunday, crosses):
     leftover = _dialog(window, "Create shift")
     if leftover is not None and _button(leftover, "Cancel") is not None:
         _invoke(_button(leftover, "Cancel"), 0.8)
+    t0 = time.time()
+    lap = lambda what: _trace(f"   {what}: {time.time() - t0:.2f}s")
     dlg = _open_form_on_day(window, group["days"][0])
+    lap("form open")
     try:
         if MAC and not _click_preset(dlg, group["start"], group["end"]):
             # The time picker cannot be read on a Mac while the form is
@@ -1722,20 +1760,24 @@ def create_shift_fast(window, group, sunday, crosses):
                                                     and visible(n) and _ISO_DATE.match(_edit_value(n) or ""))],
                                key=lambda n: (rect(n)[1], rect(n)[0]))
                 _set_date(dates[1], (sunday + datetime.timedelta(days=group["days"][0] + 1)).isoformat())
+        lap("time preset")
         if MAC:
             _check_form_dates(dlg, sunday + datetime.timedelta(days=group["days"][0]), crosses)
+            lap("dates checked")
         who = norm_name(group["employee"])
         try:
             _pick_option(window, dlg, "Employee(s)", group["employee"],
                          lambda s: norm_name(s) == who, lambda s: norm_name(s) == who, check=False)
         except InflowwError as e:
             raise EmployeeNotPicked(group["employee"], str(e)) from None
+        lap("employee")
         # One day only: leave "No repeat" - OK makes just the day clicked.
         if group.get("repeat", True) and len(group["days"]) > 1:
             repeat = find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
                           and name_of(n) == "No repeat")
             if repeat is not None and MAC:
                 _mac_choose(window, dlg, repeat, "Repeat weekly")
+                lap("repeat weekly")
             elif repeat is not None:
                 click(repeat, 0.1)
                 weekly = wait_for(lambda: _popup_option(window, lambda s: s == "Repeat weekly"), 3, poll=0.05)
@@ -1752,6 +1794,7 @@ def create_shift_fast(window, group, sunday, crosses):
             for d in range(7):
                 if _day_button_ticked(nodes[d]) != (d in want):
                     click(nodes[d], 0.08)
+            lap("days ticked")
             on = find(dlg, lambda n: n.ControlTypeName == "RadioButtonControl" and name_of(n) == "On")
             if on is None:
                 raise InflowwError('no "Repeat ends: On" option')
@@ -1760,11 +1803,16 @@ def create_shift_fast(window, group, sunday, crosses):
                          and rect(n)[1] > rect(on)[1] - 15 and rect(n)[0] > rect(on)[2])
             if until is None:
                 raise InflowwError("no end date box for the repeat")
-            last = 7 if crosses and not group.get("until_saturday") else 6
+            # Past Saturday only to keep a Saturday night: a Sun+Tue
+            # overnight repeat ending on Sunday also made next Sunday's
+            # shift (seen 2026-12-05, Hopinhos on Sun 13).
+            last = 7 if crosses and 6 in group["days"] and not group.get("until_saturday") else 6
             _set_date(until, (sunday + datetime.timedelta(days=last)).isoformat())
+            lap("end date")
         _invoke(_button(dlg, "OK"), 0.05, 'the form OK button')
 
         state = _after_ok(window, poll=0.08, confirm_wait=0.05)
+        lap(f"saved ({state})")
         if state != "closed":
             said = [t for t in _portal_texts(window) if _NOTICE.search(t)]
             raise ShiftRejected(group["employee"], said)

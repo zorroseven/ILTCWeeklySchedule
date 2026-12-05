@@ -160,8 +160,9 @@ def type_text(text, wait=0.4):
 
 
 def select_all_and_type(text, wait=0.4):
-    auto.SendKeys("{Ctrl}a", waitTime=0.1)
-    auto.SendKeys("{Delete}", waitTime=0.1)
+    pause = 0.04 if MAC else 0.1
+    auto.SendKeys("{Ctrl}a", waitTime=pause)
+    auto.SendKeys("{Delete}", waitTime=pause)
     type_text(text, wait)
 
 
