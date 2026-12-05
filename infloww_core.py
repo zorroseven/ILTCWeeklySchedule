@@ -541,9 +541,21 @@ def _go_to_date(window, target, cards=False):
         # card, covers the -> arrow and swallows the click (seen
         # 2026-11-15): move the mouse off the calendar first.
         wl, wt, wr, wb = rect(window)
-        auto.MoveTo(wl + 190, wt + 101, moveSpeed=1, waitTime=0.4)
+        auto.MoveTo(wl + 190, wt + 101, moveSpeed=1, waitTime=0.15 if MAC else 0.4)
         prev_arrow, next_arrow = _week_arrows(window, rows)
-        click(next_arrow if first < target else prev_arrow, 1.5)
+        if not MAC:
+            click(next_arrow if first < target else prev_arrow, 1.5)
+            continue
+        # On a Mac: on as soon as the header shows other dates, then give
+        # the cards a moment to follow.
+        click(next_arrow if first < target else prev_arrow, 0.05)
+        def moved():
+            try:
+                return [f"{c[2]} {c[1]}" for c in _header_once(window)[0]] != shown
+            except InflowwError:
+                return False
+        wait_for(moved, 3, poll=0.08)
+        time.sleep(0.5)
     raise InflowwError(f"could not page the calendar to {target.isoformat()} "
                        f"(header read as {shown})")
 
@@ -592,10 +604,18 @@ def _column(cols, x):
     return None
 
 
-def _day_at(window, cols, x):
-    """The week day (0 = Sunday) of the shift cards in the column at x."""
+def _overnight(start, end):
+    return end <= start
+
+
+def _day_at(window, cols, x, overnight=False):
+    """The week day (0 = Sunday) of a shift card in the column at x.
+    Overnight cards (18:00-02:00) sit under their own date's LABEL, the
+    others on the Sunday-first grid: where the two differ (a Mac on CST,
+    Infloww on UTC+01:00, hover-checked 2026-12-05) a night shift is in the
+    column one to the right of a day shift of the same date."""
     c = _column(cols, x)
-    return None if c is None else c + _offset(window, cards=True)
+    return None if c is None else c + _offset(window, cards=not overnight)
 
 
 def _texts(node):
@@ -622,13 +642,22 @@ def read_shifts(window, creator_label, days=range(7)):
     want = set(days)
     if _VIEW.get(window.NativeWindowHandle, {}).get("sunday") is None:
         return [x for x in _read_page(window, creator_label) if x["day"] in want]
-    shifts, todo = [], sorted(want)
-    while todo:
-        show_day(window, todo[0], cards=True)
-        off = _offset(window, cards=True)
-        here = {d for d in todo if off <= d <= off + 6}
-        shifts += [x for x in _read_page(window, creator_label) if x["day"] in here]
-        todo = [d for d in todo if d not in here]
+    # Day and night shifts of a date can be on different pages (_day_at):
+    # each kind is read from the page showing it.
+    shifts, todo = [], {False: set(want), True: set(want)}
+    while todo[False] or todo[True]:
+        night = not todo[False] or (todo[True] and min(todo[True]) < min(todo[False]))
+        show_day(window, min(todo[night]), cards=not night)
+        here = {}
+        for kind in (False, True):
+            off = _offset(window, cards=not kind)
+            here[kind] = {d for d in todo[kind] if off <= d <= off + 6}
+        if not here[False] and not here[True]:
+            break
+        shifts += [x for x in _read_page(window, creator_label)
+                   if x["day"] in here[_overnight(x["start"], x["end"])]]
+        for kind in (False, True):
+            todo[kind] -= here[kind]
     shifts.sort(key=lambda s: (s["day"], s["start"]))
     return shifts
 
@@ -657,19 +686,19 @@ def _read_page(window, creator_label):
         pair = _clock_pair(_texts(kids[1]))
         if len(name_texts) != 1 or pair is None:
             continue
-        day = _day_at(window, cols, rect(g)[0])
+        day = _day_at(window, cols, rect(g)[0], _overnight(*pair))
         if day is None:
             continue
         shifts.append({"day": day, "employee": name_texts[0], "start": pair[0],
                        "end": pair[1], "where": "card"})
     for g, count in mores:
-        day = _day_at(window, cols, rect(g)[0])
-        if day is None:
+        if _column(cols, rect(g)[0]) is None:
             continue
         entries = _read_more(window, g)
         if len(entries) != count:
-            raise InflowwError(f"{DAY_NAMES[day % 7]}: '+{count} more' listed {len(entries)} shifts")
+            raise InflowwError(f"column {_column(cols, rect(g)[0])}: '+{count} more' listed {len(entries)} shifts")
         for e in entries:
+            day = _day_at(window, cols, rect(g)[0], _overnight(e["start"], e["end"]))
             shifts.append({"day": day, "employee": e["employee"], "start": e["start"],
                            "end": e["end"], "where": "more"})
     shifts.sort(key=lambda s: (s["day"], s["start"]))
@@ -684,8 +713,8 @@ def _more_popup(window):
 def _open_more(window, group):
     more = find(group, lambda n: name_of(n) == "more", max_depth=2) or group
     l, t, r, b = rect(more)
-    click((l + 8, (t + b) // 2), 0.3)
-    popup = wait_for(lambda: _more_popup(window), 4, poll=0.1)
+    click((l + 8, (t + b) // 2), 0.05 if MAC else 0.3)
+    popup = wait_for(lambda: _more_popup(window), 4, poll=0.05 if MAC else 0.1)
     if popup is None:
         raise InflowwError("'+N more' did not open its list of shifts")
     return popup
@@ -712,14 +741,18 @@ def _more_entries(popup):
 
 
 def _close_more(window, popup):
-    auto.SendKeys("{Esc}", waitTime=0.25)
-    if _more_popup(window) is None:
-        return
+    gone = lambda: _more_popup(window) is None
+    if not MAC:              # on a Mac Esc rarely closes it: the x does
+        auto.SendKeys("{Esc}", waitTime=0.25)
+        if gone():
+            return
     pl, pt, pr, pb = rect(popup)
     icons = [n for n in find_all(popup, lambda n: n.ControlTypeName == "ImageControl" and visible(n), 8)
              if rect(n)[1] < pt + 40]
     if icons:
-        click(max(icons, key=lambda n: rect(n)[0]), 0.6)
+        click(max(icons, key=lambda n: rect(n)[0]), 0.05 if MAC else 0.6)
+    if MAC and wait_for(gone, 0.6, poll=0.05):
+        return
     if _more_popup(window) is not None:
         auto.SendKeys("{Esc}", waitTime=0.5)
 
@@ -864,7 +897,8 @@ def _confirm_delete(window, only_this=False):
 
 
 def _find_card(window, shift):
-    show_day(window, shift["day"], cards=True)
+    night = _overnight(shift["start"], shift["end"])
+    show_day(window, shift["day"], cards=not night)
     # The day boxes found for creating are reused when known: reading the
     # week header again costs 14 searches per delete.
     cells = _CELLS.get(window.NativeWindowHandle)
@@ -881,7 +915,8 @@ def _find_card(window, shift):
         names = [t for t in _texts(kids[0]) if t]
         pair = _clock_pair(_texts(kids[1]))
         if (len(names) == 1 and norm_name(names[0]) == norm_name(shift["employee"])
-                and pair == (shift["start"], shift["end"]) and _day_at(window, cols, rect(g)[0]) == shift["day"]):
+                and pair == (shift["start"], shift["end"])
+                and _day_at(window, cols, rect(g)[0], night) == shift["day"]):
             return kids[0]
     return None
 
@@ -890,13 +925,13 @@ def find_card(window, shift):
     return _find_card(window, shift)
 
 
-def _find_more_group(window, day):
-    show_day(window, day, cards=True)
+def _find_more_group(window, day, overnight=False):
+    show_day(window, day, cards=not overnight)
     cols, (htop, hbottom) = _header(window)
     for g in find_all(window, lambda n: n.ControlTypeName == "GroupControl" and visible(n)
                       and rect(n)[1] > hbottom):
         texts = [name_of(k) for k in g.GetChildren() if k.ControlTypeName == "TextControl"]
-        if len(texts) == 3 and texts[0] == "+" and texts[2] == "more" and _day_at(window, cols, rect(g)[0]) == day:
+        if len(texts) == 3 and texts[0] == "+" and texts[2] == "more" and _day_at(window, cols, rect(g)[0], overnight) == day:
             return g
     return None
 
@@ -981,7 +1016,7 @@ def _delete_from_card(window, shift, card, only_this):
 
 
 def _more_delete(window, shift, only_this):
-    group = _find_more_group(window, shift["day"])
+    group = _find_more_group(window, shift["day"], _overnight(shift["start"], shift["end"]))
     if group is None:
         raise ShiftGone(f"{shift['employee']}'s shift on {DAY_NAMES[shift['day'] % 7]} is already gone")
     popup = _open_more(window, group)

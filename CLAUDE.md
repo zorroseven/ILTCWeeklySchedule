@@ -57,7 +57,11 @@ before editing it; it overwrites the file).
   _wait_page_loaded wake it with a click on the page heading.
 - A shift's details popup left open by the mouse covers the week arrow -
   move the mouse off the calendar before paging.
-- Overnight shifts (18:00-02:00) are also drawn on the next day.
+- Overnight shifts (18:00-02:00) sit under their own date's LABEL, the
+  others on the Sunday-first grid (hover-checked 2026-12-05, CST Mac): where
+  labels and grid differ, a night shift is one column right of a day shift
+  of the same date, and Saturday's night shift is on the NEXT page.
+  _day_at/read_shifts/_find_card take the kind into account.
 
 ## Building and installing (Windows)
 `powershell -ExecutionPolicy Bypass -File build.ps1` builds
@@ -127,9 +131,12 @@ testing: `schedule_worker.py --pick job.json` (read the site) and
   - A day 7 in a group (next Sunday, e.g. the site's Saturday Main) rides
     on the repeat: Sunday ticked, ending next Sunday. Only the test script
     merges that so far; schedule_worker still makes it separately.
-  - On this Mac (CST, Infloww UTC+01:00) read_shifts places 18:00-02:00
-    shifts one day late (the hover popup shows the right date): a real
-    sync would see correct overnight shifts as wrong. Not fixed yet.
+  - Fixed the same day: night shifts were read a day late (see the
+    overnight quirk above). A "+N more" list closes with its x (Esc rarely
+    does on a Mac); page turns wait for the header to change, not 1.5 s;
+    schedule_worker makes Saturday-only shifts last (fewer page turns).
+    Maddie real run: refill from empty 36.5 s, 2 wrong shifts fixed 23.8 s,
+    a check with nothing to do 10.5 s (site reading not counted).
 - Verified 2026-12-05: accounts 29-33 cleared and rebuilt from the site
   (all five read back right after a few passes; ~95 s per account from
   empty). Earlier: a real Run on Zoey (UTC+01:00) - delete all future,

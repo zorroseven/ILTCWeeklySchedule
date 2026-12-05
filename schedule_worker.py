@@ -374,7 +374,12 @@ def _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slot
             creates = sunday_fix + creates
         if deletes:
             log(f"{len(deletes)} still wrong after deleting - another pass")
-    for g in _split_overnight_saturday(split_for_clock_change(creates, sunday, crosses), crosses):
+    todo = _split_overnight_saturday(split_for_clock_change(creates, sunday, crosses), crosses)
+    # A Saturday on its own can be on the calendar's next page (when its
+    # labels start on Saturday): do those last, before next Sunday's Main,
+    # so the page turns once instead of there and back.
+    todo.sort(key=lambda g: g["days"] == [6])
+    for g in todo:
         try:
             _create_with_activation(inf, window, code, creator, g, sunday, crosses, checked)
             result["done"].append("created " + _fmt_group(g))
