@@ -458,6 +458,18 @@ def _activate_pid(pid):
 
 
 def frontmost_pid():
+    # NSWorkspace's answer only updates while a run loop turns, which the
+    # worker has none of: it went stale and cost 0.45s per check (2026-12-05).
+    # The accessibility system-wide element answers live.
+    from ApplicationServices import AXUIElementCreateSystemWide, AXUIElementGetPid
+    app = _ax(AXUIElementCreateSystemWide(), "AXFocusedApplication")
+    if app is not None:
+        try:
+            err, pid = AXUIElementGetPid(app, None)
+            if err == 0:
+                return pid
+        except Exception:
+            pass
     app = NSWorkspace.sharedWorkspace().frontmostApplication()
     return app.processIdentifier() if app is not None else None
 
@@ -502,17 +514,24 @@ def MoveTo(x, y, moveSpeed=1, waitTime=0.5):
         px, py = sx + (x - sx) * i / steps, sy + (y - sy) * i / steps
         _post(Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (px, py),
                                              Quartz.kCGMouseButtonLeft))
-        time.sleep(0.006)
+        time.sleep(0.003)
     time.sleep(waitTime)
 
 
-def Click(x, y, waitTime=0.5):
-    MoveTo(x, y, waitTime=0.03)
+def Click(x, y, waitTime=0.5, jump=False, press=0.03):
+    """jump: put the cursor there without moving across what lies between
+    (no hover popups on the way)."""
+    if jump:
+        Quartz.CGWarpMouseCursorPosition((x, y))
+        Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+        time.sleep(0.015)
+    else:
+        MoveTo(x, y, waitTime=0.015)
     for kind in (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
         ev = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, 1)
         _post(ev)
-        time.sleep(0.03)
+        time.sleep(press)           # 0.015 made the shift popup's delete icon miss
     time.sleep(waitTime)
 
 
@@ -561,6 +580,20 @@ def _char(ch, flags=0):
         Quartz.CGEventSetFlags(ev, 0)
         _post(ev)
         time.sleep(0.004)
+
+
+def TypeString(text, waitTime=0.0):
+    """Type plain text as few key events as possible: one event carries up
+    to 20 characters (each key alone cost ~0.03s)."""
+    for i in range(0, len(text), 20):
+        part = text[i:i + 20]
+        for down in (True, False):
+            ev = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
+            Quartz.CGEventKeyboardSetUnicodeString(ev, len(part.encode("utf-16-le")) // 2, part)
+            Quartz.CGEventSetFlags(ev, 0)
+            _post(ev)
+            time.sleep(0.004)
+    time.sleep(waitTime)
 
 
 def SendKeys(text, interval=0.01, waitTime=0.5, charMode=True):
@@ -624,6 +657,11 @@ def _over_page(app, x, y):
     except Exception:
         return False
     return err == 0 and el is not None and _text(_ax(el, "AXRole")) == "AXWebArea"
+
+
+def over_hidden_list(pid, x, y):
+    """Whether (x, y) is over a list hidden from accessibility (see below)."""
+    return _over_page(AXUIElementCreateApplication(pid), x, y)
 
 
 def hidden_popup(pid, x, top, bottom, reach=450):

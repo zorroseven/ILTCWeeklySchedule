@@ -101,6 +101,35 @@ testing: `schedule_worker.py --pick job.json` (read the site) and
   _mac_popup waits for two equal readings. A first click on the field may
   only close a date picker left open by _set_date, so _mac_pick clicks again.
 - ILTC_TRACE=<file> makes infloww_core._trace log create/pick details.
+- Speed work 2026-12-05 (Maddie #33, wiped -> filled 85 s -> ~19-20 s):
+  - The Create form always lands at the same place, so the time button,
+    employee field, list row, "No repeat" and "On" positions are remembered
+    per form rect (_form_key). Every remembered click is checked: times
+    via _times_shown, the employee via its tag, the list only clicked once
+    hit-testing shows it is open (a click there without it hits the form).
+  - The form's reported rect can stay frozen a few points off after the
+    zoom; _near_form accepts within 25 points. Infloww sometimes opens a
+    small ~280-wide "Create shift(s)" popup instead: Esc and click again.
+  - Day boxes are clicked in the gap above the first card (_TOP_STRIP),
+    which never moves - the strip under the cards moves as cards land.
+    The cursor jumps there (no hover popups on the way). The calendar
+    ignores clicks ~0.15 s after a save: wait, then re-click every 0.3 s
+    while nothing opened.
+  - A save is "done" on a new "successfully created" message below the
+    ones seen before (or more messages than saves in the last 5 s), else
+    after 0.55 s; a Confirm box later than that is answered by the next
+    create (_late_confirm).
+  - Pressing weekday buttons through accessibility is applied late, so
+    reading them back unticked days again (wrong days saved) - they are
+    mouse clicks. Text is typed as one key event (mac_auto.TypeString).
+  - mac_auto.frontmost_pid asks accessibility: NSWorkspace's answer goes
+    stale without a run loop (cost 0.45 s per create).
+  - A day 7 in a group (next Sunday, e.g. the site's Saturday Main) rides
+    on the repeat: Sunday ticked, ending next Sunday. Only the test script
+    merges that so far; schedule_worker still makes it separately.
+  - On this Mac (CST, Infloww UTC+01:00) read_shifts places 18:00-02:00
+    shifts one day late (the hover popup shows the right date): a real
+    sync would see correct overnight shifts as wrong. Not fixed yet.
 - Verified 2026-12-05: accounts 29-33 cleared and rebuilt from the site
   (all five read back right after a few passes; ~95 s per account from
   empty). Earlier: a real Run on Zoey (UTC+01:00) - delete all future,

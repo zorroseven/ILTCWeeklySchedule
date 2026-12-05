@@ -10,6 +10,7 @@ buttons are ticked in the repeat options; that is read from the button's
 colour (ticked = solid blue).
 """
 import re
+import os
 import time
 import datetime
 
@@ -741,6 +742,23 @@ def _dialog(window, title_prefix):
                 and name_of(n).startswith(title_prefix) and rect(n)[2] - rect(n)[0] > small)
 
 
+_FORM_RECT = []      # Mac: where the Create form ends up once open
+
+
+def _near_form(r):
+    """Mac: whether rect r is the open form. Its reported size can stay a
+    few points off the real one for seconds after the zoom (Chromium does
+    not update it; seen 2026-12-05), so near the known final one counts."""
+    return bool(_FORM_RECT) and all(abs(a - b) <= 25 for a, b in zip(r, _FORM_RECT[0]))
+
+
+def _form_key(dlg):
+    """Mac: the open form's rect for remembering positions in it - the
+    known final one when the reported one is just lagging."""
+    r = rect(dlg)
+    return _FORM_RECT[0] if _near_form(r) else r
+
+
 def _settled(node, timeout=1.5):
     """On a Mac, wait for a box that just opened to finish its zoom-in:
     until then its parts report shrunken positions and clicks miss. The
@@ -753,16 +771,50 @@ def _settled(node, timeout=1.5):
     # The box itself is watched too: a title read mid-zoom once passed as
     # settled and the form was used at 140x120 (seen 2026-12-05) - presets
     # missed, Cancel missed, the form left open over the calendar.
-    time.sleep(0.2)
+    form = name_of(node).startswith("Create shift")
+    if form and _FORM_RECT:
+        # The form always ends at the same place: done once it is there
+        # (two equal readings also passed mid-zoom, 1 point off - and the
+        # remembered button positions then missed, 2026-12-05).
+        seen = []
+
+        def there():
+            r = rect(node)
+            if not seen or seen[-1][1] != r:
+                seen.append((round(time.time() - t0, 2), r))
+            # Infloww's small "Create shift(s)" popup (~280 wide) does not
+            # grow: give up on it soon (_open_form_on_day closes it).
+            if r[2] - r[0] < 400 and time.time() - t0 - seen[-1][0] > 0.25:
+                return "small"
+            return _near_form(r)
+        t0 = time.time()
+        got = wait_for(there, 3.0, poll=0.03)
+        if got == "small":
+            _trace("   small popup, not the form", seen)
+            return node
+        if got:
+            if time.time() - t0 > 1.0:
+                _trace("   slow form", seen)
+            return node
+        _trace("   form did not end at", _FORM_RECT[0], "but", seen)
+    time.sleep(0.06)
     deadline, last, same = time.time() + max(timeout, 2.5), None, 0
     while time.time() < deadline:
         probe = find(node, lambda n: n.ControlTypeName == "TextControl" and name_of(n), 6) or node
         now = (rect(node), rect(probe))
         same = same + 1 if now == last else 0
-        if same >= 2 and now[0][2] - now[0][0] > 250 and now[1][2] - now[1][0] > 20:
+        # The Create form is ~700 wide; mid-zoom it passed for settled at
+        # 277 (2026-12-05).
+        wide = 500 if name_of(node).startswith("Create shift") else 250
+        if same >= 2 and now[0][2] - now[0][0] > wide and now[1][2] - now[1][0] > 20:
+            if form:
+                time.sleep(0.15)           # first form: make sure the zoom is over
+                if rect(node) == now[0] and (not _FORM_RECT or now[0][2] - now[0][0]
+                                             >= _FORM_RECT[0][2] - _FORM_RECT[0][0]):
+                    _FORM_RECT[:] = [now[0]]      # never a smaller one seen mid-zoom
             break
         last = now
-        time.sleep(0.1)
+        time.sleep(0.06)
     return node
 
 
@@ -880,8 +932,11 @@ def _delete_from_card(window, shift, card, only_this):
         tip = None
         for _ in range(2):
             hover(l + 25, (t + b) // 2, 0.45)
+            # A popup on its way out can still be in the tree at 1x1 in the
+            # screen's corner (seen 2026-12-05): only a full-size one counts.
             tip = wait_for(lambda: _in_portals(window, lambda n: n.ControlTypeName == "ToolTipControl"
-                                        and visible(n) and "UTC" in name_of(n)), 3, poll=0.1)
+                                        and visible(n) and "UTC" in name_of(n)
+                                        and rect(n)[2] - rect(n)[0] > 100), 3, poll=0.1)
             if tip is None:
                 continue
             # The popup shows whose shift it is - only delete if it is the
@@ -910,11 +965,18 @@ def _delete_from_card(window, shift, card, only_this):
                 time.sleep(0.08)
         tl, tt, tr, tb = rect(tip)
         icons = sorted([n for n in find_all(tip, lambda n: n.ControlTypeName == "ImageControl"
-                                            and visible(n), 6) if rect(n)[1] < tt + 45],
+                                            and visible(n), 6) if rect(n)[1] < tt + 45
+                        and rect(n)[2] - rect(n)[0] > 5],
                        key=lambda n: rect(n)[0])
         if len(icons) < 2:
-            raise InflowwError("no delete icon in the shift's details")
-        click(icons[-2], 0.2)          # edit, delete, close
+            raise _NoConfirm("no delete icon in the shift's details")     # retried once
+        # edit, delete, close. Rest on the icon first: a click straight in
+        # missed on a Mac (2026-12-05).
+        auto.MoveTo(*center(icons[-2]), moveSpeed=1, waitTime=0.08)
+        _trace("delete", shift["employee"], "tip", rect(tip), "icons", [rect(n) for n in icons])
+        click(icons[-2], 0.2)
+        _trace("   after click: tip", rect(tip) if visible(tip) else None, "boxes",
+               [name_of(n)[:30] for n in _portal_texts(window)][:6])
         _confirm_delete(window, only_this)
 
 
@@ -981,11 +1043,16 @@ def _set_date(edit, iso):
         if typed in typed_already:
             continue
         typed_already.add(typed)
+        t0 = time.time()
         before = _edit_value(edit)
-        click(edit, 0.1)
-        select_all_and_type(typed.isoformat(), 0.05)
-        auto.SendKeys("{Enter}", waitTime=0.1)
-        shown = _settled_date(edit, before)
+        t1 = time.time()
+        click(edit, 0.05)
+        t2 = time.time()
+        select_all_and_type(typed.isoformat(), 0.02)
+        auto.SendKeys("{Enter}", waitTime=0.03)
+        t3 = time.time()
+        shown = _settled_date(edit, before, want=iso)
+        _trace(f"      date: read {t1-t0:.2f} click {t2-t1:.2f} type {t3-t2:.2f} settle {time.time()-t3:.2f} {before}->{shown}")
         if shown:
             _DATE_SHIFT = datetime.date.fromisoformat(shown) - typed
         if shown == iso:
@@ -998,20 +1065,23 @@ def _set_date(edit, iso):
     raise InflowwError(f"could not set a date to {iso} ({', '.join(tried)})")
 
 
-def _settled_date(edit, before, timeout=2.5):
+def _settled_date(edit, before, timeout=2.5, want=None):
     """The date box's value once it stops changing: the same date read
     twice 0.3s apart, and either different from `before` or unchanged
-    for over a second (the typed date may land back on the old value)."""
+    for over a second (the typed date may land back on the old value).
+    A new value equal to `want` is taken at once."""
     start, last = time.time(), None
     while True:
         value = _edit_value(edit) or ""
+        if want and value == want and value != before:
+            return value
         good = bool(_ISO_DATE.match(value))
         if good and value == last and (value != before or time.time() - start >= 0.8):
             return value
         last = value if good else None
         if time.time() - start >= timeout:
             return value if good else None
-        time.sleep(0.12)
+        time.sleep(0.04 if want else 0.12)
 
 
 def _edit_value(edit):
@@ -1177,22 +1247,67 @@ _FIRST_ROW = 34      # employee list: first row's centre below the list's top
 _ROW = 32
 
 
-def _mac_pick(window, dlg, label, field, typed, tag_matches, tries=4):
+_FIELD_BOX = {}    # (label, form's rect) -> the field's box, Mac
+
+
+def _mac_pick(window, dlg, label, field, typed, tag_matches, tries=4, box=None):
     """macOS only. While a form is open, Chromium on a Mac hides everything
     outside it from accessibility - including the dropdown lists, which are
     drawn outside the form - and this list ignores the arrow keys. So the
     list is found by hit-testing and its rows clicked by position; each pick
     is checked by the tag it leaves in the field (inside the form), and a
     wrong one taken off again with the tag's x. Returns the tag's text."""
-    box = _selector_rect(field)
+    box = box or _selector_rect(field)
     top = box[1]
+    t0 = time.time()
+    lap = lambda what: _trace(f"      pick {what}: {time.time() - t0:.2f}s")
     row = 0                                          # the next row to try
     for k in range(tries + 1):
-        click((box[0] + 40, (box[1] + box[3]) // 2), 0.15)
-        auto.SendKeys("{Ctrl}a{Delete}", waitTime=0.1)
-        before = _row_texts(dlg, top)
-        type_text(typed, 0.25)                       # the list filters as it is typed
+        if k:                                        # _pick_option clicked it for the first try
+            click((box[0] + 40, (box[1] + box[3]) // 2), 0.15)
+            auto.SendKeys("{Ctrl}a{Delete}", waitTime=0.1)
+        # A new form's field is empty: only its own labels are there.
+        before = (["*", label, "Select employee(s)"] if k == 0 and label == "Employee(s)"
+                  else _row_texts(dlg, top))
+        lap("field ready")
+        type_text(typed, 0.0 if k == 0 else 0.1)     # the list filters as it is typed
+        t_typed = time.time()
+        lap("typed")
+        if k == 0 and _PICK_Y.get(box, box[1] - _PICK_ABOVE):
+            # The list opens in the same place every time: click where the
+            # first row was last time and check the tag; measure the list
+            # only when that missed.
+            # Click only once the list is there: without it that spot is
+            # on the form itself (a time button, a date).
+            y = _PICK_Y.get(box, box[1] - _PICK_ABOVE)
+            pid = auto.handle_pid(window.NativeWindowHandle)
+            if not wait_for(lambda: auto.over_hidden_list(pid, box[0] + 40, y), 1.5, poll=0.03):
+                _trace("   list not open at", y)
+                continue
+            # Done filtering 0.3s after typing (0.1 missed 1 pick in 12, 0.2
+            # 1 in 6, counted from when the list showed).
+            time.sleep(max(0.0, t_typed + 0.3 - time.time()))
+            for again in range(2):
+                click((box[0] + 40, y), 0.1)
+                after = wait_for(lambda: [t for t in _row_texts(dlg, top) if tag_matches(t) and t not in before]
+                                 and _row_texts(dlg, top), 0.4, poll=0.05) or _row_texts(dlg, top)
+                lap("row clicked (remembered)")
+                hit = next((t for t in after if tag_matches(t) and t not in before), None)
+                if hit is not None:
+                    return hit
+                added = [t for t in after if t not in before]
+                _trace("   remembered pick missed; field shows", added)
+                # Nothing picked (the list was still changing): once more,
+                # if the list is still open there.
+                if added or again or not auto.over_hidden_list(pid, box[0] + 40, y):
+                    break
+                time.sleep(0.15)
+            _PICK_Y.pop(box, None)
+            for wrong in [t for t in after if t not in before]:
+                _remove_tag(dlg, top, wrong)
+            continue
         popup = _mac_popup(window, box)
+        lap("list found")
         _trace("pick", typed, "try", k, "box", box, "popup", popup, "before", before)
         if popup is None:
             # The first click can just close a date picker left open by
@@ -1204,15 +1319,25 @@ def _mac_pick(window, dlg, label, field, typed, tag_matches, tries=4):
             break
         if y > popup[1] - 8:
             break
-        click((box[0] + 40, y), 0.25)
-        after = _row_texts(dlg, top)
-        _trace("   clicked y", y, "after", after)
+        click((box[0] + 40, y), 0.1)
+        after = wait_for(lambda: [t for t in _row_texts(dlg, top) if tag_matches(t) and t not in before]
+                         and _row_texts(dlg, top), 0.4, poll=0.05) or _row_texts(dlg, top)
+        lap("row clicked")
         hit = next((t for t in after if tag_matches(t) and t not in before), None)
         if hit is not None:
+            if row == 1:
+                _PICK_Y[box] = y
             return hit
         for wrong in [t for t in after if t not in before]:
             _remove_tag(dlg, top, wrong)
     raise InflowwError(f'"{typed}" is not an option under {label}')
+
+
+_PICK_Y = {}     # employee field box -> y of the list's first row that worked
+# Before one has worked: the list opens above the field, its first row 279
+# above the field's top (63 of 64 picks on 2026-12-05; a miss is checked
+# and measured).
+_PICK_ABOVE = 279
 
 
 def _remove_tag(dlg, top, text):
@@ -1247,6 +1372,12 @@ def _mac_choose(window, dlg, node, want):
 def _pick_option(window, dlg, label, typed, matches, tag_matches, check=True):
     """Type into a multi-select under `label` and click the matching
     option; then confirm a tag for it is in the field."""
+    if MAC and (label, _form_key(dlg)) in _FIELD_BOX:
+        # Same form in the same place: its field is where it was (finding
+        # it again cost 0.25s a shift).
+        box = _FIELD_BOX[(label, _form_key(dlg))]
+        click((rect(dlg)[0] + 40, (box[1] + box[3]) // 2), 0.05)
+        return _mac_pick(window, dlg, label, None, typed, tag_matches, box=box)
     bottom = _dialog_field_bottom(dlg, label)
     field = min((n for n in find_all(dlg, lambda n: n.ControlTypeName == "ComboBoxControl"
                                      and visible(n)) if rect(n)[1] > bottom),
@@ -1256,7 +1387,9 @@ def _pick_option(window, dlg, label, typed, matches, tag_matches, check=True):
     fl, ft, fr, fb = rect(field)
     click((rect(dlg)[0] + 40, (ft + fb) // 2), 0.1)
     if MAC:
-        return _mac_pick(window, dlg, label, field, typed, tag_matches)
+        hit = _mac_pick(window, dlg, label, field, typed, tag_matches)
+        _FIELD_BOX[(label, _form_key(dlg))] = _selector_rect(field)
+        return hit
     type_text(typed, 0.1)
     option = wait_for(lambda: _popup_option(window, matches), 6, poll=0.05)
     if option is None:
@@ -1319,6 +1452,23 @@ def _presets(dlg):
     return out
 
 
+_PRESET_AT = {}    # Mac: (form rect, start, end) -> where its chip was clicked
+
+
+def _times_shown(dlg):
+    """The start and end times in the form's time boxes (the row of the
+    dates, under the blue buttons), left to right."""
+    edits = [n for n in find_all(dlg, lambda n: n.ControlTypeName == "EditControl" and visible(n)
+                                 and _ISO_DATE.match(_edit_value(n) or ""))]
+    if not edits:
+        return []
+    row = rect(edits[0])
+    mid = (row[1] + row[3]) // 2
+    texts = [n for n in find_all(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
+                                 and abs((rect(n)[1] + rect(n)[3]) // 2 - mid) < 8 and parse_clock(name_of(n)))]
+    return [parse_clock(name_of(n)) for n in sorted(texts, key=lambda n: rect(n)[0])]
+
+
 def _click_preset(dlg, start, end):
     """Click the preset for start-end, paging the chip row with its < >
     arrows when it is off to one side. False when there is no such preset.
@@ -1328,6 +1478,18 @@ def _click_preset(dlg, start, end):
     only counts as clickable when it sits fully between the arrows.
     """
     dl, dt, dr, db = rect(dlg)
+    key = (*_form_key(dlg), start, end)
+    if MAC and key in _PRESET_AT:
+        # Same form in the same place: the chip is where it was (finding it
+        # again cost 0.3s a shift). Checked in the time boxes: a click on a
+        # form not ready yet left 09:00-17:00 (2026-12-05).
+        time.sleep(0.1)          # a click right as the form lands is not taken
+        for _ in range(5):
+            click(_PRESET_AT[key], 0.05)
+            if wait_for(lambda: _times_shown(dlg) == [start, end], 0.15, poll=0.05):
+                return True
+            _trace("   preset click not taken; times show", _times_shown(dlg))
+        _PRESET_AT.pop(key, None)
     if MAC:
         # The chips can arrive a moment after the form (seen on the first
         # form of a run) - without them the time picker is needed, which a
@@ -1353,6 +1515,8 @@ def _click_preset(dlg, start, end):
         hi = rect(right[0])[0] if right else dr - 15
         ml, mt, mr, mb = rect(match)
         if mr > ml and ml >= lo - 2 and mr <= hi + 2:
+            if MAC:
+                _PRESET_AT[key] = center(match)
             click(match, 0.12)
             return True
         if right and (mr <= ml or mr > hi + 2):
@@ -1525,13 +1689,62 @@ def _after_ok(window, poll, confirm_wait):
             return True
         end = time.time() + watch
         while time.time() < end:
-            time.sleep(0.1)
+            time.sleep(0.05)
             if _confirm_button(window) is not None or _dialog(window, "Create shift") is not None:
                 return False
+            # "Shift(s) successfully created" = saved, no Confirm coming.
+            # Infloww's messages last a few seconds, so one only counts
+            # when the last save was longer ago than that.
+            # Infloww stacks its messages top down, a new one below the
+            # rest: a message lower than every one showing at the last save
+            # is this save's. (The last one can still be showing when saves
+            # come quickly; older ones only move up. While the form is open
+            # no message can be read, and the nodes are new after it
+            # closes, so neither counting before OK nor node identity works.)
+            # Messages go within ~4.7s (seen), so also: more showing than
+            # saves in the last 5s means one is new.
+            now = _toasts(window)
+            recent = len([t for t in _SAVE_TIMES if time.time() - t < 5.0])
+            if now and (not _SEEN_TOASTS or max(now) > max(_SEEN_TOASTS) + 2 or len(now) > recent):
+                _SEEN_TOASTS.clear()
+                _SEEN_TOASTS.update(now)
+                _trace(f"      toast after {watch - (end - time.time()):.2f}s")
+                return True
         return True
 
+    state = _after_ok_state(window, look, gone_for_good, poll, confirm_wait)
+    if state == "closed":
+        _LAST_SAVED[0] = time.time()
+        _SAVE_TIMES.append(time.time())
+        del _SAVE_TIMES[:-10]
+    return state
+
+
+def _toasts(window):
+    """The heights of the "Shift(s) successfully created" messages showing."""
+    return {rect(n)[1] // 4 for p in _portals(window) for n in find_all(
+        p, lambda n: n.ControlTypeName == "TextControl" and "successfully created" in name_of(n), 8)}
+
+
+_SEEN_TOASTS = set()
+_SAVE_TIMES = []
+
+
+_LAST_SAVED = [0.0]
+
+
+def _after_ok_state(window, look, gone_for_good, poll, confirm_wait):
+    t0 = time.time()
     state = wait_for(look, 8, poll=poll)
-    if state == "closed" and not gone_for_good(1.0):
+    _trace(f"      after OK: {state} at {time.time() - t0:.2f}s")
+    if os.environ.get("ILTC_TRACE_TOAST"):
+        t0 = time.time()
+        while time.time() - t0 < 1.6:
+            _trace("  after OK", f"{time.time()-t0:.2f}", state, [t for t in _portal_texts(window)][:8])
+            time.sleep(0.1)
+    # The Confirm box comes ~0.35-0.45s after the form leaves (2026-12-05);
+    # one later still is answered by the next create (_late_confirm).
+    if state == "closed" and not gone_for_good(0.55 if MAC else 1.0):
         state = "confirm" if _confirm_button(window) is not None else None
     if state == "confirm":
         _invoke(_confirm_button(window), confirm_wait, '"Confirm"')
@@ -1676,20 +1889,107 @@ def _day_cells(window, fresh=False):
 
 def forget_cells(window):
     _CELLS.pop(window.NativeWindowHandle, None)
+    _TOUCHED.pop(window.NativeWindowHandle, None)
+
+
+# Columns that got a card since the day boxes were read: their empty strip
+# moved down, so they are read again before clicking (a stale click lands
+# on the new card and cost 1.9s, 2026-12-05).
+_TOUCHED = {}
+
+
+# Mac: open the Create form from the gap above a day box's first card (this
+# many points below the box's top) - the top never moves, unlike the strip
+# under the cards, so the row need not be read again after each save.
+_TOP_STRIP = int(os.environ.get("ILTC_TOP_STRIP", "5"))
+
+
+def _late_confirm(window):
+    """Mac: a "Shift assignment details" Confirm box that came after the
+    last save was taken as done - Confirm is the answer wanted, and until
+    it is given that shift is not saved and the page cannot be read."""
+    button = _confirm_button(window)
+    if button is None:
+        return
+    _trace("   late Confirm box: confirming")
+    _invoke(button, 0.05, '"Confirm"')
+    wait_for(lambda: _confirm_button(window) is None, 5, poll=0.08)
+    _TOUCHED.setdefault(window.NativeWindowHandle, set()).update(range(7))
 
 
 def _open_form_on_day(window, day):
+    if MAC:
+        _late_confirm(window)
     show_day(window, day)
     col = day - _offset(window)
     if not 0 <= col <= 6:
         raise InflowwError(f"{DAY_NAMES[day % 7]} is not on the calendar page shown")
-    for fresh in (False, True):
-        l, t, r, b = _day_cells(window, fresh)[col]
-        # The strip under the cards and "+N more", away from both edges.
-        auto.Click(l + (r - l) * 2 // 3, b - 9, waitTime=0.05)
-        dlg = wait_for(lambda: _dialog(window, "Create shift"), 4, poll=0.05)
+    # A box that got cards since the row was read has its bottom strip
+    # lower now: read the row again first. A Mac clicks the gap above the
+    # first card (_TOP_STRIP), which never moves, so it need not (on a Mac
+    # the cards also sit a column off from the labels, and a click on a
+    # stale spot between cards opened a small popup, not the form).
+    touched = _TOUCHED.get(window.NativeWindowHandle, ())
+    first = (bool(touched) and not _TOP_STRIP) if MAC else col in touched
+    for fresh in ((True,) if first else (False, True)):
+        if fresh:
+            _TOUCHED.pop(window.NativeWindowHandle, None)
+        try:
+            cells = _day_cells(window, fresh)
+        except InflowwError:
+            if not fresh:
+                raise
+            # Right after a save the row is redrawn for a moment (seen
+            # 2026-12-05): read it again shortly.
+            def again():
+                try:
+                    return _day_cells(window, True)
+                except InflowwError:
+                    return None
+            cells = wait_for(again, 3, poll=0.15)
+            if cells is None:
+                raise
+        l, t, r, b = cells[col]
+        x, y = l + (r - l) * 2 // 3, b - 9
+        if MAC and _TOP_STRIP:
+            y = t + _TOP_STRIP
+        _trace(f"   open col {col} fresh={fresh} at y {y}")
+        if MAC and not fresh:
+            # Just after a save the calendar ignores clicks for a moment
+            # (the first click was lost, costing 1.1s - 2026-12-05).
+            rest = _LAST_SAVED[0] + float(os.environ.get("ILTC_AFTER_SAVE", "0.15")) - time.time()
+            if rest > 0:
+                time.sleep(rest)
+        # The strip under the cards and "+N more" (Mac: the gap above the
+        # cards), away from both edges. On a Mac the cursor jumps there: moving across the cards opened their
+        # details popups and the click was lost (2026-12-05).
+        if MAC:
+            auto.Click(x, y, waitTime=0.05, jump=True)
+        else:
+            auto.Click(x, y, waitTime=0.05)
+        # The form shows within ~0.15s. Just after a save the first click
+        # can be lost: click the same spot again, then read the boxes again.
+        if MAC and _TOP_STRIP and not fresh:
+            # The spot does not move, so a lost click is just repeated -
+            # but only when nothing at all opened (a second click while the
+            # form zooms in lands beside it and closes it).
+            opening = lambda: _in_portals(window, lambda n: n.ControlTypeName == "CustomControl"
+                                          and visible(n) and name_of(n).startswith("Create shift"))
+            for _ in range(5):
+                if wait_for(opening, 0.3, poll=0.04) is not None:
+                    break
+                _trace("   click again")
+                auto.Click(x, y, waitTime=0.05, jump=True)
+        dlg = wait_for(lambda: _dialog(window, "Create shift"), 0.7 if not fresh else 4, poll=0.05)
         if dlg is not None:
-            return _settled(dlg)
+            dlg = _settled(dlg)
+            if MAC and rect(dlg)[2] - rect(dlg)[0] < 400:
+                # The small popup, not the form (seen 2026-12-05): close it
+                # and try again.
+                auto.SendKeys("{Esc}", waitTime=0.25)
+                _close_boxes(window, 0.3)
+                continue
+            return dlg
     raise InflowwError(f"clicking {DAY_NAMES[day % 7]}'s empty space did not open Create shift(s)")
 
 
@@ -1705,36 +2005,64 @@ def _check_form_dates(dlg, first, crosses):
     if len(dates) != 2:
         raise InflowwError("could not find the shift's start and end dates")
     end = first + datetime.timedelta(days=1 if crosses else 0)
+    changed = False
     if _edit_value(dates[0]) != first.isoformat():
         _set_date(dates[0], first.isoformat())
+        changed = True
     if _edit_value(dates[1]) != end.isoformat():
         _set_date(dates[1], end.isoformat())
+        changed = True
     wrong = [f"{what} shows {_edit_value(box)}, not {day.isoformat()}"
              for what, box, day in (("start date", dates[0], first), ("end date", dates[1], end))
              if _edit_value(box) != day.isoformat()]
     if wrong:
         raise InflowwError("; ".join(wrong))
+    return changed
 
 
 def _trace(*a):
     import os
     if os.environ.get("ILTC_TRACE"):
         with open(os.environ["ILTC_TRACE"], "a") as f:
-            f.write(time.strftime("%H:%M:%S ") + " ".join(str(x) for x in a) + "\n")
+            f.write(time.strftime("%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d} "
+                    + " ".join(str(x) for x in a) + "\n")
+
+
+_CLEAN = [False]     # the last create_shift_fast saved and its form closed
+_ENDS_AT = {}        # Mac: form rect -> ("Repeat ends: On" point, its top, its right)
+_REPEAT_AT = {}      # Mac: form rect -> the "No repeat" dropdown's point
 
 
 def create_shift_fast(window, group, sunday, crosses):
     """One weekly-repeating shift, from the creator's row: `group` =
     {employee, start, end, days}. Repeats on its days and ends on the
     Saturday (the Sunday after, for overnight shifts)."""
+    try:
+        return _create_shift_fast(window, group, sunday, crosses)
+    except ShiftRejected as e:
+        if not MAC or e.said:
+            raise
+        # Refused with no message from Infloww - seen twice on a Mac after
+        # the form opened a day off and its dates were set (2026-12-05;
+        # cause unknown): the form is cancelled, so make it once more.
+        _trace("   refused without a message: once more")
+        _close_boxes(window, 0.3)
+        _CLEAN[0] = False
+        return _create_shift_fast(window, group, sunday, crosses)
+
+
+def _create_shift_fast(window, group, sunday, crosses):
+    _trace("create", group["employee"], group["days"])
     bring_to_front(window.NativeWindowHandle)
-    leftover = _dialog(window, "Create shift")
-    if leftover is not None and _button(leftover, "Cancel") is not None:
-        _invoke(_button(leftover, "Cancel"), 0.8)
+    if not (MAC and _CLEAN[0]):          # the last create closed its form: nothing left over
+        leftover = _dialog(window, "Create shift")
+        if leftover is not None and _button(leftover, "Cancel") is not None:
+            _invoke(_button(leftover, "Cancel"), 0.8)
+    _CLEAN[0] = False
     t0 = time.time()
     lap = lambda what: _trace(f"   {what}: {time.time() - t0:.2f}s")
     dlg = _open_form_on_day(window, group["days"][0])
-    lap("form open")
+    lap(f"form open {rect(dlg)}")
     try:
         if MAC and not _click_preset(dlg, group["start"], group["end"]):
             # The time picker cannot be read on a Mac while the form is
@@ -1761,8 +2089,15 @@ def create_shift_fast(window, group, sunday, crosses):
                                key=lambda n: (rect(n)[1], rect(n)[0]))
                 _set_date(dates[1], (sunday + datetime.timedelta(days=group["days"][0] + 1)).isoformat())
         lap("time preset")
+
         if MAC:
-            _check_form_dates(dlg, sunday + datetime.timedelta(days=group["days"][0]), crosses)
+            if _check_form_dates(dlg, sunday + datetime.timedelta(days=group["days"][0]), crosses):
+                # New dates can clear the times (the form then refused OK,
+                # 2026-12-05): pick them again.
+                if _times_shown(dlg) != [group["start"], group["end"]]:
+                    _trace("   times after date change:", _times_shown(dlg))
+                    if not _click_preset(dlg, group["start"], group["end"]):
+                        raise InflowwError(f"no blue {group['start']}-{group['end']} time button on the form")
             lap("dates checked")
         who = norm_name(group["employee"])
         try:
@@ -1773,10 +2108,27 @@ def create_shift_fast(window, group, sunday, crosses):
         lap("employee")
         # One day only: leave "No repeat" - OK makes just the day clicked.
         if group.get("repeat", True) and len(group["days"]) > 1:
-            repeat = find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
-                          and name_of(n) == "No repeat")
+            rkey = _form_key(dlg) if MAC else None
+            if MAC and rkey in _REPEAT_AT:
+                repeat = _REPEAT_AT[rkey]            # a point: same form, same place
+            else:
+                repeat = find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
+                              and name_of(n) == "No repeat")
+                if MAC and repeat is not None:
+                    _REPEAT_AT[rkey] = center(repeat)
+                    repeat = _REPEAT_AT[rkey]
             if repeat is not None and MAC:
-                _mac_choose(window, dlg, repeat, "Repeat weekly")
+                click(repeat, 0.08)
+                auto.SendKeys("{Down}{Enter}", waitTime=0.03)
+                if not wait_for(lambda: find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
+                                             and name_of(n) == "Repeat weekly"), 0.6, poll=0.05):
+                    _trace("repeat by keys failed")
+                    _REPEAT_AT.pop(rkey, None)
+                    node = find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
+                                and name_of(n) in ("No repeat", "Repeat daily", "Repeat monthly"))
+                    if node is None:
+                        raise InflowwError('no "Repeat" dropdown on the form')
+                    _mac_choose(window, dlg, node, "Repeat weekly")
                 lap("repeat weekly")
             elif repeat is not None:
                 click(repeat, 0.1)
@@ -1784,40 +2136,71 @@ def create_shift_fast(window, group, sunday, crosses):
                 if weekly is None:
                     raise InflowwError('no "Repeat weekly" option')
                 click(weekly, 0.15)
-            want = set(group["days"])
+            want = {d % 7 for d in group["days"]}     # 7 = next Sunday, see below
             nodes = {}
             for n in find_all(dlg, lambda n: n.ControlTypeName == "TextControl"
                               and name_of(n) in DAY_NAMES and visible(n)):
                 nodes.setdefault(DAY_NAMES.index(name_of(n)), n)
             if len(nodes) != 7:
                 raise InflowwError("could not find the Repeat on weekday buttons")
+            lap("days found")
             for d in range(7):
                 if _day_button_ticked(nodes[d]) != (d in want):
-                    click(nodes[d], 0.08)
+                    # A mouse click: an accessibility press is applied
+                    # late, so reading it back and fixing it unticked days
+                    # again (shifts saved on the wrong days, 2026-12-05).
+                    if MAC:
+                        auto.Click(*center(nodes[d]), waitTime=0.02, press=0.012)
+                    else:
+                        click(nodes[d], 0.02)
             lap("days ticked")
-            on = find(dlg, lambda n: n.ControlTypeName == "RadioButtonControl" and name_of(n) == "On")
-            if on is None:
-                raise InflowwError('no "Repeat ends: On" option')
-            click(on, 0.08)
-            until = find(dlg, lambda n: n.ControlTypeName == "EditControl" and visible(n)
-                         and rect(n)[1] > rect(on)[1] - 15 and rect(n)[0] > rect(on)[2])
+            key = _form_key(dlg)
+            until = None
+            if MAC and key in _ENDS_AT:
+                # Same form in the same place: "On" and the date box are
+                # where they were (finding them again cost 0.15s).
+                on_at, on_top, on_right = _ENDS_AT[key]
+                click(on_at, 0.03)
+                until = find(dlg, lambda n: n.ControlTypeName == "EditControl" and visible(n)
+                             and rect(n)[1] > on_top - 15 and rect(n)[0] > on_right)
             if until is None:
-                raise InflowwError("no end date box for the repeat")
+                on = find(dlg, lambda n: n.ControlTypeName == "RadioButtonControl" and name_of(n) == "On")
+                if on is None:
+                    raise InflowwError('no "Repeat ends: On" option')
+                click(on, 0.03)
+                until = find(dlg, lambda n: n.ControlTypeName == "EditControl" and visible(n)
+                             and rect(n)[1] > rect(on)[1] - 15 and rect(n)[0] > rect(on)[2])
+                if until is None:
+                    raise InflowwError("no end date box for the repeat")
+                if MAC:
+                    _ENDS_AT[key] = (center(on), rect(on)[1], rect(on)[2])
+            lap("on clicked")
             # Past Saturday only to keep a Saturday night: a Sun+Tue
             # overnight repeat ending on Sunday also made next Sunday's
             # shift (seen 2026-12-05, Hopinhos on Sun 13).
-            last = 7 if crosses and 6 in group["days"] and not group.get("until_saturday") else 6
+            # Day 7 (next Sunday, e.g. the site's Saturday Main) is made by
+            # the same repeat: Sunday ticked, ending next Sunday.
+            last = 7 if (7 in group["days"] or crosses and 6 in group["days"]
+                         and not group.get("until_saturday")) else 6
             _set_date(until, (sunday + datetime.timedelta(days=last)).isoformat())
             lap("end date")
         _invoke(_button(dlg, "OK"), 0.05, 'the form OK button')
 
-        state = _after_ok(window, poll=0.08, confirm_wait=0.05)
+        state = _after_ok(window, poll=0.04 if MAC else 0.08, confirm_wait=0.05)
         lap(f"saved ({state})")
+        _CLEAN[0] = state == "closed"
+        _trace("   return")
+        cols = _TOUCHED.setdefault(window.NativeWindowHandle, set())
+        for d in group["days"]:
+            for c in ((d, d + 1) if crosses else (d,)):
+                cols.add(c - _offset(window, cards=True))
         if state != "closed":
+            _trace("   REFUSED; form says", [(name_of(n), rect(n)) for n in find_all(
+                dlg, lambda n: n.ControlTypeName in ("TextControl", "EditControl") and visible(n))][:60])
             said = [t for t in _portal_texts(window) if _NOTICE.search(t)]
             raise ShiftRejected(group["employee"], said)
     finally:
-        if MAC:
+        if MAC and not _CLEAN[0]:
             # A box left over the form (Confirm) hides the form on a Mac.
             _close_boxes(window, 0.6)
         else:

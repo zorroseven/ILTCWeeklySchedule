@@ -1,4 +1,5 @@
 """UI Automation helpers shared by the website reader and the Infloww driver."""
+import os
 import sys
 import time
 import ctypes
@@ -143,7 +144,8 @@ def wait_for(fn, timeout=6.0, poll=0.25):
 
 def click(node_or_point, wait=0.5):
     x, y = node_or_point if isinstance(node_or_point, tuple) else center(node_or_point)
-    auto.MoveTo(x, y, moveSpeed=1, waitTime=0.05)
+    if not MAC:              # the Mac's Click moves there itself, with real moves
+        auto.MoveTo(x, y, moveSpeed=1, waitTime=0.05)
     auto.Click(x, y, waitTime=wait)
 
 
@@ -155,14 +157,18 @@ def hover(x, y, settle=1.0):
 
 
 def type_text(text, wait=0.4):
+    if MAC and os.environ.get("ILTC_FAST_TYPE", "1") == "1":
+        auto.TypeString(text, waitTime=wait)
+        return
     escaped = "".join("{{}" if ch == "{" else "{}}" if ch == "}" else ch for ch in text)
-    auto.SendKeys(escaped, interval=0.02, waitTime=wait)
+    auto.SendKeys(escaped, interval=0.006 if MAC else 0.02, waitTime=wait)
 
 
 def select_all_and_type(text, wait=0.4):
     pause = 0.04 if MAC else 0.1
     auto.SendKeys("{Ctrl}a", waitTime=pause)
-    auto.SendKeys("{Delete}", waitTime=pause)
+    if not MAC:                          # on a Mac typing replaces the selection
+        auto.SendKeys("{Delete}", waitTime=pause)
     type_text(text, wait)
 
 
