@@ -159,7 +159,7 @@ def _next_sunday(inf, window, creator, code, sunday, spill, crosses, slots, chec
     # Every early-morning shift on that Sunday is this week's Saturday Main:
     # at 02:00-10:00 it is checked against the site, at any other (old)
     # time it is wrong and goes - left alone it sat next to the new one.
-    there = [x for x in inf.read_shifts(window, creator)
+    there = [x for x in inf.read_shifts(window, creator, days=[0])
              if x["day"] == 0 and (carried_in(x, slots) or x["start"] < "06:00")]
     creates, deletes = plan_sync(spill, there)
     cleared = delete_wrong(inf, window, deletes, spill, result)

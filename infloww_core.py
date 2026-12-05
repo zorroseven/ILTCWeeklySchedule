@@ -20,6 +20,7 @@ from uia_util import (dfs, find, find_all, name_of, rect, center, visible, activ
                       wait_for, click, hover, type_text, select_all_and_type, pixel)
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DAY_NUM = re.compile(r"(?<!\d)(\d{1,2})(?!\d)")
 
 
 class InflowwError(RuntimeError):
@@ -276,6 +277,9 @@ def refresh(window):
     if search is None:
         raise InflowwError('no "Search" button on the Shift schedule page')
     _invoke(search, 1.5)
+    v = _VIEW.get(window.NativeWindowHandle)
+    if v:
+        v["start"] = v["grid"] = None   # the page may have moved; read the header again
 
 
 # --- creator filter -----------------------------------------------------------
@@ -404,7 +408,15 @@ def select_creator(window, code):
 # --- reading the week -----------------------------------------------------------
 
 def _header(window):
-    """[(left, day_number)] for Sun..Sat, plus the header's (top, bottom)."""
+    """[(left, day_number, day_name)] for the 7 columns left to right, plus
+    the header's (top, bottom).
+
+    The header's LABELS can be a day off from the shifts under them (seen
+    2026-11-28 on a PC set to UTC-06:00 with Infloww on UTC+01:00: labels
+    "Sat 28 .. Fri 4" over the shifts of Sun 29 .. Sat 5). The shift grid
+    itself is Sunday-first; the labels are what clicking a day box puts in
+    the Create form. So columns are taken in screen order with their own
+    names, and see _VIEW for the two dates kept per page."""
     cols = []
     for day in DAY_NAMES:
         node = find(window, lambda n: n.ControlTypeName == "TextControl" and name_of(n) == day
@@ -412,12 +424,17 @@ def _header(window):
         if node is None:
             raise InflowwError("could not read the week header on the Shift schedule page")
         l, t, r, b = rect(node)
+        # The day number is usually bare ("29", "01"); take the last 1-2
+        # digit number in the text in case a month shows ("Dec 1").
         num = find(window, lambda n: n.ControlTypeName == "TextControl" and visible(n)
-                   and name_of(n).isdigit() and abs(rect(n)[0] - l) <= 4 and t < rect(n)[1] < b + 30)
-        cols.append((l, int(name_of(num)) if num else None, t, rect(num)[3] if num else b))
-    top = min(c[2] for c in cols)
-    bottom = max(c[3] for c in cols)
-    return [(c[0], c[1]) for c in cols], (top, bottom)
+                   and _DAY_NUM.search(name_of(n)) is not None and name_of(n) != day
+                   and abs(rect(n)[0] - l) <= 40 and t < rect(n)[1] < b + 30)
+        cols.append((l, int(_DAY_NUM.findall(name_of(num))[-1]) if num else None, day,
+                     t, rect(num)[3] if num else b))
+    cols.sort(key=lambda c: c[0])
+    top = min(c[3] for c in cols)
+    bottom = max(c[4] for c in cols)
+    return [c[:3] for c in cols], (top, bottom)
 
 
 def _week_arrows(window, header_rows):
@@ -430,27 +447,101 @@ def _week_arrows(window, header_rows):
     return imgs[0], imgs[-1]
 
 
-def go_to_week(window, sunday):
-    """Page the calendar until it shows the week starting `sunday`."""
+def _shown_start(cols, near):
+    """The date of the calendar's first column: the date within 10 weeks
+    of `near` with that column's weekday whose 7 dates agree with every
+    day number that was read."""
+    first = DAY_NAMES.index(cols[0][2])
+    known = [(i, c[1]) for i, c in enumerate(cols) if c[1] is not None]
+    if len(known) < 3:
+        return None
+    for k in sorted(range(-70, 71), key=abs):
+        d = near + datetime.timedelta(days=k)
+        if (d.weekday() + 1) % 7 == first and all(
+                (d + datetime.timedelta(days=i)).day == n for i, n in known):
+            return d
+    return None
+
+
+# window handle -> {"sunday": the week being worked on,
+#   "start": the first column's LABEL date - what clicking that column's
+#            day box fills into the Create form,
+#   "grid":  the first column's real date - the Sunday the shift cards under
+#            it are on (the label's nearest Sunday, see _header)}
+# start/grid None = not known, read the header again.
+_VIEW = {}
+
+
+def _grid_start(label_start):
+    """The shift grid is Sunday-first; its labels may be a day off."""
+    back = (label_start.weekday() + 1) % 7          # days since Sunday
+    return label_start - datetime.timedelta(days=back if back <= 3 else back - 7)
+
+
+def _go_to_date(window, target, cards=False):
+    """Page the calendar until `target` is one of its 7 columns - by the
+    shift cards' real dates if `cards`, else by the labels (what a click
+    on a day box creates on). Returns the first column's label date."""
     _awake(window)
-    want = [(sunday + datetime.timedelta(days=i)).day for i in range(7)]
-    for _ in range(10):
+    shown = None
+    for _ in range(12):
         cols, rows = _header(window)
-        shown = [c[1] for c in cols]
-        if shown == want:
-            return
-        # Which Sunday is on screen? The one with that day number nearest
-        # the target - enough to know which arrow to press.
-        guess = min((sunday + datetime.timedelta(days=7 * k) for k in range(-8, 9)),
-                    key=lambda d: (d.day != shown[0], abs((d - sunday).days)))
+        shown = [f"{c[2]} {c[1]}" for c in cols]
+        start = _shown_start(cols, target)
+        if start is None:
+            raise InflowwError(f"could not tell which dates the calendar shows "
+                               f"(header read as {shown}) - wanted {target.isoformat()}")
+        first = _grid_start(start) if cards else start
+        if first <= target <= first + datetime.timedelta(days=6):
+            v = _VIEW.setdefault(window.NativeWindowHandle, {})
+            v["start"], v["grid"] = start, _grid_start(start)
+            return start
         # A shift's details popup, left open by the mouse resting on a
         # card, covers the -> arrow and swallows the click (seen
         # 2026-11-15): move the mouse off the calendar first.
         wl, wt, wr, wb = rect(window)
         auto.MoveTo(wl + 190, wt + 101, moveSpeed=1, waitTime=0.4)
         prev_arrow, next_arrow = _week_arrows(window, rows)
-        click(next_arrow if guess < sunday else prev_arrow, 1.5)
-    raise InflowwError(f"could not page the calendar to the week of {sunday.isoformat()}")
+        click(next_arrow if first < target else prev_arrow, 1.5)
+    raise InflowwError(f"could not page the calendar to {target.isoformat()} "
+                       f"(header read as {shown})")
+
+
+def go_to_week(window, sunday):
+    """Work on the week starting `sunday`: page the calendar to the page
+    holding that Sunday. Days of the week that are on the next page are
+    paged to when needed (show_day)."""
+    _VIEW[window.NativeWindowHandle] = {"sunday": sunday, "start": None, "grid": None}
+    _go_to_date(window, sunday, cards=True)
+
+
+def _offset(window, cards=False):
+    """Week day (0 = the week's Sunday) of the calendar's first column: of
+    its shift cards if `cards`, else of its label (what a click creates on)."""
+    v = _VIEW.get(window.NativeWindowHandle)
+    key = "grid" if cards else "start"
+    if not v or v.get(key) is None or v.get("sunday") is None:
+        return 0
+    return (v[key] - v["sunday"]).days
+
+
+def show_day(window, day, cards=False):
+    """Make the week's `day` (0 = Sunday .. 6, 7 = the Sunday after) visible
+    - its shift cards if `cards`, else its day box to click - paging if it
+    is on the other page. Returns True if it paged."""
+    v = _VIEW.get(window.NativeWindowHandle)
+    if not v or v.get("sunday") is None:
+        return False
+    target = v["sunday"] + datetime.timedelta(days=day)
+    start = v.get("grid" if cards else "start")
+    if start is not None and start <= target <= start + datetime.timedelta(days=6):
+        return False
+    before = v.get("start")
+    _go_to_date(window, target, cards)
+    if v.get("start") != before:
+        forget_cells(window)
+        return True
+    return False
 
 
 def _column(cols, x):
@@ -458,6 +549,12 @@ def _column(cols, x):
         if x >= cols[i][0] - 25:
             return i
     return None
+
+
+def _day_at(window, cols, x):
+    """The week day (0 = Sunday) of the shift cards in the column at x."""
+    c = _column(cols, x)
+    return None if c is None else c + _offset(window, cards=True)
 
 
 def _texts(node):
@@ -475,10 +572,28 @@ def _creator_rows(window, header_bottom, first_left):
                                          and rect(n)[2] <= first_left and " - " in name_of(n))]
 
 
-def read_shifts(window, creator_label):
-    """Every shift in the displayed week for the filtered creator:
-    [{day, employee, start, end, where}] - where is "card" for the ones
-    shown in the day cell, "more" for ones behind "+N more"."""
+def read_shifts(window, creator_label, days=range(7)):
+    """Every shift on the week's `days` (0 = Sunday) for the filtered
+    creator: [{day, employee, start, end, where}] - where is "card" for the
+    ones shown in the day cell, "more" for ones behind "+N more". The
+    calendar's 7 columns need not start on Sunday, so this may read two
+    pages."""
+    want = set(days)
+    if _VIEW.get(window.NativeWindowHandle, {}).get("sunday") is None:
+        return [x for x in _read_page(window, creator_label) if x["day"] in want]
+    shifts, todo = [], sorted(want)
+    while todo:
+        show_day(window, todo[0], cards=True)
+        off = _offset(window, cards=True)
+        here = {d for d in todo if off <= d <= off + 6}
+        shifts += [x for x in _read_page(window, creator_label) if x["day"] in here]
+        todo = [d for d in todo if d not in here]
+    shifts.sort(key=lambda s: (s["day"], s["start"]))
+    return shifts
+
+
+def _read_page(window, creator_label):
+    """The shifts on the 7 columns on screen, by week day."""
     cols, (htop, hbottom) = _header(window)
     rows = _creator_rows(window, hbottom, cols[0][0])
     # Compare by code only: the dropdown and the calendar can show the same
@@ -501,16 +616,18 @@ def read_shifts(window, creator_label):
         pair = _clock_pair(_texts(kids[1]))
         if len(name_texts) != 1 or pair is None:
             continue
-        day = _column(cols, rect(g)[0])
+        day = _day_at(window, cols, rect(g)[0])
         if day is None:
             continue
         shifts.append({"day": day, "employee": name_texts[0], "start": pair[0],
                        "end": pair[1], "where": "card"})
     for g, count in mores:
-        day = _column(cols, rect(g)[0])
+        day = _day_at(window, cols, rect(g)[0])
+        if day is None:
+            continue
         entries = _read_more(window, g)
         if len(entries) != count:
-            raise InflowwError(f"{DAY_NAMES[day]}: '+{count} more' listed {len(entries)} shifts")
+            raise InflowwError(f"{DAY_NAMES[day % 7]}: '+{count} more' listed {len(entries)} shifts")
         for e in entries:
             shifts.append({"day": day, "employee": e["employee"], "start": e["start"],
                            "end": e["end"], "where": "more"})
@@ -623,6 +740,7 @@ def _confirm_delete(window, only_this=False):
 
 
 def _find_card(window, shift):
+    show_day(window, shift["day"], cards=True)
     # The day boxes found for creating are reused when known: reading the
     # week header again costs 14 searches per delete.
     cells = _CELLS.get(window.NativeWindowHandle)
@@ -639,7 +757,7 @@ def _find_card(window, shift):
         names = [t for t in _texts(kids[0]) if t]
         pair = _clock_pair(_texts(kids[1]))
         if (len(names) == 1 and norm_name(names[0]) == norm_name(shift["employee"])
-                and pair == (shift["start"], shift["end"]) and _column(cols, rect(g)[0]) == shift["day"]):
+                and pair == (shift["start"], shift["end"]) and _day_at(window, cols, rect(g)[0]) == shift["day"]):
             return kids[0]
     return None
 
@@ -649,11 +767,12 @@ def find_card(window, shift):
 
 
 def _find_more_group(window, day):
+    show_day(window, day, cards=True)
     cols, (htop, hbottom) = _header(window)
     for g in find_all(window, lambda n: n.ControlTypeName == "GroupControl" and visible(n)
                       and rect(n)[1] > hbottom):
         texts = [name_of(k) for k in g.GetChildren() if k.ControlTypeName == "TextControl"]
-        if len(texts) == 3 and texts[0] == "+" and texts[2] == "more" and _column(cols, rect(g)[0]) == day:
+        if len(texts) == 3 and texts[0] == "+" and texts[2] == "more" and _day_at(window, cols, rect(g)[0]) == day:
             return g
     return None
 
@@ -683,7 +802,7 @@ def delete_shift(window, shift, only_this=False):
             auto.MoveTo(l + 25, b + 120, moveSpeed=1, waitTime=0.4)
             card = _find_card(window, shift)
             if card is None:
-                raise ShiftGone(f"{shift['employee']}'s shift on {DAY_NAMES[shift['day']]} is already gone")
+                raise ShiftGone(f"{shift['employee']}'s shift on {DAY_NAMES[shift['day'] % 7]} is already gone")
             l, t, r, b = rect(card)
             tip = None
         if tip is None:
@@ -699,14 +818,14 @@ def delete_shift(window, shift, only_this=False):
         return
     group = _find_more_group(window, shift["day"])
     if group is None:
-        raise ShiftGone(f"{shift['employee']}'s shift on {DAY_NAMES[shift['day']]} is already gone")
+        raise ShiftGone(f"{shift['employee']}'s shift on {DAY_NAMES[shift['day'] % 7]} is already gone")
     popup = _open_more(window, group)
     entry = next((e for e in _more_entries(popup)
                   if norm_name(e[0]) == norm_name(shift["employee"])
                   and (e[1], e[2]) == (shift["start"], shift["end"])), None)
     if entry is None:
         _close_more(window, popup)
-        raise ShiftGone(f"{shift['employee']} is not in {DAY_NAMES[shift['day']]}'s '+N more' list")
+        raise ShiftGone(f"{shift['employee']} is not in {DAY_NAMES[shift['day'] % 7]}'s '+N more' list")
     top, bottom = rect(entry[3])[1] - 4, rect(entry[4])[3] + 4
     icons = sorted([n for n in find_all(popup, lambda n: n.ControlTypeName == "ImageControl"
                                         and visible(n), 8)
@@ -1276,7 +1395,7 @@ def ensure_employee_active(window, employee):
 _NOTICE = re.compile(r"please|required|error|fail|invalid|conflict|overlap|already|not |can't|cannot|"
                      r"isn't|exceed|limit", re.I)
 
-_CELLS = {}      # window handle -> [(l, t, r, b)] of Sun..Sat on the creator's row
+_CELLS = {}      # window handle -> [(l, t, r, b)] of the 7 columns on the creator's row
 
 
 def _day_cells(window, fresh=False):
@@ -1305,14 +1424,18 @@ def forget_cells(window):
 
 
 def _open_form_on_day(window, day):
+    show_day(window, day)
+    col = day - _offset(window)
+    if not 0 <= col <= 6:
+        raise InflowwError(f"{DAY_NAMES[day % 7]} is not on the calendar page shown")
     for fresh in (False, True):
-        l, t, r, b = _day_cells(window, fresh)[day]
+        l, t, r, b = _day_cells(window, fresh)[col]
         # The strip under the cards and "+N more", away from both edges.
         auto.Click(l + (r - l) * 2 // 3, b - 9, waitTime=0.05)
         dlg = wait_for(lambda: _dialog(window, "Create shift"), 4, poll=0.05)
         if dlg is not None:
             return dlg
-    raise InflowwError(f"clicking {DAY_NAMES[day]}'s empty space did not open Create shift(s)")
+    raise InflowwError(f"clicking {DAY_NAMES[day % 7]}'s empty space did not open Create shift(s)")
 
 
 def create_shift_fast(window, group, sunday, crosses):
