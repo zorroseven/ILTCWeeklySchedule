@@ -10,3 +10,5 @@ schedule_gui.log.1
 @AutomationLog.txt
 dist-installer/
 schedule_panel_log.jsonl
+mac/probe-out/
+mac/probe-cmd.json

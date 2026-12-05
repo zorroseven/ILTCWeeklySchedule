@@ -41,9 +41,13 @@ PANEL_LOG = os.path.join(APP_DIR, "schedule_panel_log.jsonl")
 PANEL_KEEP = 3000
 LOG_MAX_BYTES = 1_000_000
 WINDOW_TITLE = "ILTC WEEKLY SCHEDULE"
-WEBVIEW_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or APP_DIR, "ILTC WEEKLY SCHEDULE", "webview")
+if sys.platform == "darwin":
+    _DATA_ROOT = os.path.expanduser("~/Library/Application Support")
+else:
+    _DATA_ROOT = os.environ.get("LOCALAPPDATA") or APP_DIR
+WEBVIEW_DIR = os.path.join(_DATA_ROOT, "ILTC WEEKLY SCHEDULE", "webview")
 _WORKER_NAME = "ILTC WEEKLY SCHEDULE WORKER.exe"
-CREATE_NO_WINDOW = 0x08000000
+CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 ACCOUNTS_TIMEOUT = 90
 WEEKS_TIMEOUT_EACH = 25
@@ -93,6 +97,14 @@ def format_duration(seconds):
 def alert_finished():
     """Flash the taskbar button until looked at, and beep - the run keeps
     Chrome and Infloww in front, so this window is buried."""
+    if sys.platform == "darwin":
+        try:
+            from AppKit import NSApplication, NSBeep
+            NSBeep()
+            NSApplication.sharedApplication().requestUserAttention_(0)   # bounce the Dock icon
+        except Exception:
+            pass
+        return
     try:
         user32 = ctypes.windll.user32
         hwnd = user32.FindWindowW(None, WINDOW_TITLE)

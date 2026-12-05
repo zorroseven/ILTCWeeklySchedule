@@ -1,7 +1,14 @@
 """UI Automation helpers shared by the website reader and the Infloww driver."""
+import sys
 import time
 import ctypes
-import uiautomation as auto
+
+if sys.platform == "darwin":
+    import mac_auto as auto          # same API, on the macOS accessibility tree
+else:
+    import uiautomation as auto
+
+MAC = sys.platform == "darwin"
 
 WM_GETOBJECT = 0x003D
 OBJID_CLIENT = 0xFFFFFFFC
@@ -72,6 +79,11 @@ def wake_accessibility(hwnd):
     bring it back (see UPSELL SCRIPT INFLOWW's core for the long story)."""
     if not hwnd:
         return
+    if MAC:
+        pid = auto.handle_pid(hwnd)
+        if pid:
+            auto.wake_app(pid)
+        return
     try:
         result = ctypes.c_void_p()
         ctypes.windll.user32.SendMessageTimeoutW(
@@ -87,6 +99,8 @@ def bring_to_front(hwnd):
     then the program's clicks land on whatever window IS on top (seen
     2026-11-12: Infloww's clicks went to Chrome). Tapping Alt first is the
     standard way to be allowed; checked afterwards."""
+    if MAC:
+        return auto.bring_to_front(hwnd)
     user32 = ctypes.windll.user32
     user32.GetForegroundWindow.restype = ctypes.c_void_p
     for _ in range(3):
@@ -155,6 +169,8 @@ def pixel(x, y):
     """(r, g, b) of one screen pixel - used only to tell a ticked weekday
     button (solid blue) from an unticked one (outlined); nothing is read
     as text this way."""
+    if MAC:
+        return auto.pixel(x, y)
     user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
     # Handles are pointer-sized; the default int conversion overflows them.
     user32.GetDC.restype = ctypes.c_void_p

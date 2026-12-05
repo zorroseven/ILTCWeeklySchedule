@@ -15,7 +15,8 @@ For each account you pick it:
    person at the wrong time - choosing "This and all future shifts";
 5. reads the week back and reports anything that still doesn't match.
 
-It reads both pages' text through Windows UI Automation, so names come
+It reads both pages' text through Windows UI Automation (on a Mac, the
+macOS accessibility API), so names come
 through exactly - no OCR. While it runs it drives the real mouse and
 keyboard, so leave the PC alone until it finishes.
 
@@ -55,6 +56,21 @@ account, so a slot is never left empty by mistake.
 py -3 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 ```
+
+## On a Mac
+
+1. Get the code into `~/Developer` (not Documents) and run
+   `bash mac/make_app.sh`. It sets up Python and puts
+   **ILTC WEEKLY SCHEDULE** in your Applications folder (in your home folder).
+2. System Settings > Privacy & Security > **Accessibility**: switch on
+   ILTC WEEKLY SCHEDULE.
+3. Keep Infloww's window filling the screen (double-click its title bar - not
+   full-screen mode).
+4. Copy `schedule_config.json` from the Windows app's folder into the code
+   folder to bring your creator codes and time zone along.
+
+After a `git pull` just reopen the app; run `make_app.sh` again only if the
+folder moves (it makes macOS ask for Accessibility again).
 
 ## Building the .exe
 

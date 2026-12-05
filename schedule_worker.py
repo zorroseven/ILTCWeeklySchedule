@@ -398,6 +398,9 @@ def _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slot
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
     try:
+        if sys.platform == "darwin":
+            import mac_auto
+            mac_auto.check_trusted()
         if mode == "--accounts":
             return run_accounts()
         job = json.load(open(argv[2], encoding="utf-8")) if len(argv) > 2 else None

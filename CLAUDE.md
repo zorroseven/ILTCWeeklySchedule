@@ -3,9 +3,9 @@
 Copies the week's chatter schedule from the ILTC scheduling site (in Chrome)
 into Infloww's Employees > Shift schedule, by reading both apps through the
 OS accessibility tree and driving the real mouse/keyboard. See README.md for
-the file layout. Windows-only today (uiautomation); a Mac port is planned -
-keep the Windows version working, and put Mac-specific code beside it, not
-in place of it.
+the file layout. Runs on Windows (uiautomation) and macOS (mac_auto.py, the
+same API on the Mac accessibility tree) - keep the Windows version working,
+and put Mac-specific code beside it (`if MAC:`), not in place of it.
 
 ## How the user wants it run
 - Speed first (goal ~1 min per account). Skip what is already right; only
@@ -67,3 +67,26 @@ copy the new exe, _internal\ and worker\ there, keeping its
 schedule_config.json and logs. The worker can be run from source for
 testing: `schedule_worker.py --pick job.json` (read the site) and
 `--sync-batch job.json` (jobs with dry_run true = preview).
+
+## macOS (branch mac-port)
+- mac_auto.py stands in for `uiautomation` (AX roles mapped to UIA control
+  type names); uia_util/infloww_core/site_core pick it when MAC.
+- Repo lives in ~/Developer (not Documents: macOS blocks a homemade app from
+  Documents without asking). `bash mac/make_app.sh` makes
+  ~/Applications/ILTC WEEKLY SCHEDULE.app; it needs Accessibility in System
+  Settings. Re-running make_app.sh re-signs the app and macOS forgets that
+  permission - avoid unless needed; the app runs the repo's code directly.
+- Testing from Claude: the shell has no Accessibility permission, so run code
+  through the app: `bash mac/run_probe.sh py script.py` (or worker args like
+  `--pick job.json`); output in mac/probe-out/.
+- While an Infloww form (modal) is open, Chromium on a Mac hides everything
+  outside it from accessibility - dropdown lists included - and the employee
+  list ignores arrow keys. infloww_core finds such a list by hit-testing
+  (mac_auto.hidden_popup) and clicks rows by position, checking the result
+  inside the form (_mac_pick, _mac_choose). The time picker fallback
+  (_set_time, used only when no blue preset matches) is not ported.
+- Forms zoom open; _settled waits before reading positions on a Mac.
+- Weekday ticks are read from the button's "_active_" CSS class, not pixels.
+- Verified 2026-12-05: site read, Preview, shift reading incl. "+N more",
+  fast-create form fill up to OK, delete up to the confirm box. A real Run
+  (OK/Delete pressed) has not been done on the Mac yet.

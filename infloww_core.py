@@ -12,11 +12,10 @@ colour (ticked = solid blue).
 import re
 import time
 import datetime
-import uiautomation as auto
 
 from schedule_shared import (infloww_windows, INFLOWW_CLOSED, parse_clock, clock_12h,
                              norm_name, DAY_NAMES)
-from uia_util import (dfs, find, find_all, name_of, rect, center, visible, activate, bring_to_front,
+from uia_util import (auto, MAC, dfs, find, find_all, name_of, rect, center, visible, activate, bring_to_front,
                       wait_for, click, hover, type_text, select_all_and_type, pixel)
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -74,9 +73,16 @@ def get_window():
 _TZ_LABEL = re.compile(r"^UTC[+-]\d\d:\d\d$")
 
 
+def _y0(window):
+    """Screen y of the window's top. The heights below were measured on a
+    maximized Windows window (top at 0); on a Mac the window starts under
+    the menu bar, so they count from the window's own top there."""
+    return rect(window)[1] if MAC else 0
+
+
 def _top_bar_timezone(window):
     return find(window, lambda n: _TZ_LABEL.match(name_of(n)) is not None
-                and rect(n)[1] < 70 and visible(n), 25)
+                and rect(n)[1] - _y0(window) < 70 and visible(n), 25)
 
 
 def _tz_dropdown(window):
@@ -109,8 +115,8 @@ def _tz_dropdown(window):
 def _close_settings(window):
     """The X in the Settings page's top-right corner."""
     settings = find(window, lambda n: n.ControlTypeName == "TextControl" and name_of(n) == "Settings"
-                    and visible(n) and rect(n)[1] < 140)
-    st = rect(settings)[1] if settings is not None else 87
+                    and visible(n) and rect(n)[1] - _y0(window) < 140)
+    st = rect(settings)[1] if settings is not None else 87 + _y0(window)
     closers = [n for n in find_all(window, lambda n: n.ControlTypeName == "ImageControl" and visible(n))
                if abs(rect(n)[1] - st) < 25 and rect(n)[0] > rect(window)[2] - 120]
     if closers:
@@ -314,11 +320,19 @@ def _portals(window):
     the difference between ~0.2s and ~20s on a busy calendar - and it
     means a name on a calendar card can never be mistaken for a dropdown
     option."""
-    doc = find(window, lambda n: n.ControlTypeName == "DocumentControl", 6)
+    doc = find(window, lambda n: n.ControlTypeName == "DocumentControl", 12 if MAC else 6)
     kids = doc.GetChildren() if doc is not None else []
     if not kids:
         return []
-    return [c for c in kids[0].GetChildren()
+    holder = kids[0]
+    if MAC:
+        # The Mac tree may leave out the wrapper Windows shows: the portals'
+        # parent is whichever node has the "app" element as a child.
+        for cand in [doc] + kids:
+            if any(c.AutomationId == "app" for c in cand.GetChildren()):
+                holder = cand
+                break
+    return [c for c in holder.GetChildren()
             if c.AutomationId != "app" and not c.AutomationId.startswith("intercom")]
 
 
@@ -420,7 +434,7 @@ def _header(window):
     cols = []
     for day in DAY_NAMES:
         node = find(window, lambda n: n.ControlTypeName == "TextControl" and name_of(n) == day
-                    and visible(n) and rect(n)[1] > 300)
+                    and visible(n) and rect(n)[1] - _y0(window) > 300)
         if node is None:
             raise InflowwError("could not read the week header on the Shift schedule page")
         l, t, r, b = rect(node)
@@ -698,10 +712,31 @@ def _dialog(window, title_prefix):
                 and name_of(n).startswith(title_prefix))
 
 
+def _settled(node, timeout=1.5):
+    """On a Mac, wait for a box that just opened to finish its zoom-in:
+    until then its parts report shrunken positions and clicks miss. The
+    title text is the first text found, so its size is watched."""
+    if not MAC or node is None:
+        return node
+    # Positions are updated in bursts, so two equal readings close together
+    # prove nothing: wait out most of the animation, then compare readings
+    # further apart.
+    time.sleep(0.3)
+    deadline, last = time.time() + timeout, None
+    while time.time() < deadline:
+        probe = find(node, lambda n: n.ControlTypeName == "TextControl" and name_of(n), 6) or node
+        now = rect(probe)
+        if now == last and now[2] - now[0] > 20:
+            break
+        last = now
+        time.sleep(0.15)
+    return node
+
+
 def _confirm_delete(window, only_this=False):
     """Answer the delete confirmation for a repeating shift - 'Only this
     shift' or 'This and all future shifts' - then Delete."""
-    dlg = wait_for(lambda: _dialog(window, "Delete"), 5, poll=0.1)
+    dlg = _settled(wait_for(lambda: _dialog(window, "Delete"), 5, poll=0.1))
     if dlg is None:
         edit = _dialog(window, "Edit shift")
         if edit is not None:
@@ -1035,6 +1070,93 @@ def _set_time_by_label(window, dlg, combo, hhmm):
         click(title, 0.4)
 
 
+def _row_texts(dlg, top):
+    return [name_of(n) for n in find_all(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
+                                        and abs(rect(n)[1] - top) < 30)]
+
+
+def _mac_popup(window, field_rect):
+    """The (top, bottom) of the dropdown list just opened under or over
+    `field_rect`, found by hit-testing (macOS only, see mac_auto)."""
+    l, t, r, b = field_rect
+    return wait_for(lambda: auto.hidden_popup(auto.handle_pid(window.NativeWindowHandle), l + 25, t, b), 2.0, poll=0.15)
+
+
+def _selector_rect(node):
+    """The whole box of the dropdown field `node` sits in."""
+    p = node
+    for _ in range(8):
+        if p is None:
+            break
+        if any(c.startswith("ant-select-selector") for c in p.classes()):
+            return rect(p)
+        p = p.GetParentControl()
+    return rect(node)
+
+
+_FIRST_ROW = 34      # employee list: first row's centre below the list's top
+_ROW = 32
+
+
+def _mac_pick(window, dlg, label, field, typed, tag_matches, tries=4):
+    """macOS only. While a form is open, Chromium on a Mac hides everything
+    outside it from accessibility - including the dropdown lists, which are
+    drawn outside the form - and this list ignores the arrow keys. So the
+    list is found by hit-testing and its rows clicked by position; each pick
+    is checked by the tag it leaves in the field (inside the form), and a
+    wrong one taken off again with the tag's x. Returns the tag's text."""
+    box = _selector_rect(field)
+    top = box[1]
+    for k in range(tries):
+        click((box[0] + 40, (box[1] + box[3]) // 2), 0.15)
+        auto.SendKeys("{Ctrl}a{Delete}", waitTime=0.1)
+        before = _row_texts(dlg, top)
+        type_text(typed, 0.7)                        # the list filters as it is typed
+        popup = _mac_popup(window, box)
+        if popup is None:
+            break
+        y = popup[0] + _FIRST_ROW + _ROW * k
+        if y > popup[1] - 8:
+            break
+        click((box[0] + 40, y), 0.4)
+        after = _row_texts(dlg, top)
+        hit = next((t for t in after if tag_matches(t) and t not in before), None)
+        if hit is not None:
+            return hit
+        for wrong in [t for t in after if t not in before]:
+            _remove_tag(dlg, top, wrong)
+    raise InflowwError(f'"{typed}" is not an option under {label}')
+
+
+def _remove_tag(dlg, top, text):
+    node = find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
+                and abs(rect(n)[1] - top) < 30 and name_of(n) == text)
+    if node is None:
+        return
+    l, t, r, b = rect(node)
+    xs = [n for n in find_all(dlg, lambda n: n.ControlTypeName == "ImageControl" and visible(n))
+          if abs((rect(n)[1] + rect(n)[3]) // 2 - (t + b) // 2) < 8 and 0 <= rect(n)[0] - r < 30]
+    if xs:
+        click(min(xs, key=lambda n: rect(n)[0]), 0.3)
+
+
+def _mac_choose(window, dlg, node, want):
+    """macOS only: choose `want` in a plain dropdown (like Repeat Options),
+    clicking its rows by position (antd rows: 32 high, 4 of padding) and
+    checking the box's text after each."""
+    box = _selector_rect(node)
+    for row in (1, 0, 2, 3):
+        click((box[0] + 40, (box[1] + box[3]) // 2), 0.4)
+        popup = _mac_popup(window, box)
+        if popup is None:
+            raise InflowwError(f'the list for "{want}" did not open')
+        click((box[0] + 40, popup[0] + 4 + 16 + 32 * row), 0.4)
+        if wait_for(lambda: find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
+                                 and name_of(n) == want), 1.0, poll=0.1):
+            return
+    raise InflowwError(f'could not choose "{want}"')
+
+
 def _pick_option(window, dlg, label, typed, matches, tag_matches, check=True):
     """Type into a multi-select under `label` and click the matching
     option; then confirm a tag for it is in the field."""
@@ -1046,6 +1168,8 @@ def _pick_option(window, dlg, label, typed, matches, tag_matches, check=True):
         raise InflowwError(f'no input under "{label}"')
     fl, ft, fr, fb = rect(field)
     click((rect(dlg)[0] + 40, (ft + fb) // 2), 0.1)
+    if MAC:
+        return _mac_pick(window, dlg, label, field, typed, tag_matches)
     type_text(typed, 0.1)
     option = wait_for(lambda: _popup_option(window, matches), 6, poll=0.05)
     if option is None:
@@ -1072,6 +1196,11 @@ def _pick_option(window, dlg, label, typed, matches, tag_matches, check=True):
 
 
 def _day_button_ticked(text_node):
+    if MAC:
+        # The Mac tree carries the button's CSS classes; a ticked one has
+        # "..._active_..." (no screen reading, so no Screen Recording needed).
+        parent = text_node.GetParentControl()
+        return parent is not None and any("_active_" in c for c in parent.classes())
     l, t, r, b = rect(text_node)
     red, green, blue = pixel(l - 6, (t + b) // 2)
     return blue > 170 and blue > red + 70
@@ -1166,7 +1295,7 @@ def create_shift(window, code, creator_label, group, sunday, crosses, dry_fill=F
     if leftover is not None and _button(leftover, "Cancel") is not None:
         _invoke(_button(leftover, "Cancel"), 1.0)
     _invoke(_button(window, "Create shift(s)"), 1.0, '"Create shift(s)"')
-    dlg = wait_for(lambda: _dialog(window, "Create shift"), 6)
+    dlg = _settled(wait_for(lambda: _dialog(window, "Create shift"), 6))
     if dlg is None:
         raise InflowwError("the Create shift(s) form did not open")
     try:
@@ -1218,7 +1347,9 @@ def create_shift(window, code, creator_label, group, sunday, crosses, dry_fill=F
                           and name_of(n) in ("No repeat", "Repeat weekly"))
             if repeat is None:
                 raise InflowwError("could not find Repeat Options")
-            if name_of(repeat) != "Repeat weekly":
+            if name_of(repeat) != "Repeat weekly" and MAC:
+                _mac_choose(window, dlg, repeat, "Repeat weekly")
+            elif name_of(repeat) != "Repeat weekly":
                 click(repeat, 0.6)
                 weekly = wait_for(lambda: _popup_option(window, lambda s: s == "Repeat weekly"), 4)
                 if weekly is None:
@@ -1363,7 +1494,7 @@ def ensure_employee_active(window, employee):
     if item is None:
         raise InflowwError(f'hovering "More" for {employee} did not show "Activate"')
     click(item, 1.0)
-    dlg = wait_for(lambda: _dialog(window, "Activate employee"), 5)
+    dlg = _settled(wait_for(lambda: _dialog(window, "Activate employee"), 5))
     if dlg is None:
         raise InflowwError(f'the "Activate employee?" box did not appear for {employee}')
     button = _button(dlg, "Activate")
@@ -1434,7 +1565,7 @@ def _open_form_on_day(window, day):
         auto.Click(l + (r - l) * 2 // 3, b - 9, waitTime=0.05)
         dlg = wait_for(lambda: _dialog(window, "Create shift"), 4, poll=0.05)
         if dlg is not None:
-            return dlg
+            return _settled(dlg)
     raise InflowwError(f"clicking {DAY_NAMES[day % 7]}'s empty space did not open Create shift(s)")
 
 
@@ -1469,7 +1600,9 @@ def create_shift_fast(window, group, sunday, crosses):
         if group.get("repeat", True) and len(group["days"]) > 1:
             repeat = find(dlg, lambda n: n.ControlTypeName == "TextControl" and visible(n)
                           and name_of(n) == "No repeat")
-            if repeat is not None:
+            if repeat is not None and MAC:
+                _mac_choose(window, dlg, repeat, "Repeat weekly")
+            elif repeat is not None:
                 click(repeat, 0.1)
                 weekly = wait_for(lambda: _popup_option(window, lambda s: s == "Repeat weekly"), 3, poll=0.05)
                 if weekly is None:

@@ -8,10 +8,9 @@ forward first.
 """
 import re
 import time
-import uiautomation as auto
 
 from schedule_shared import chrome_windows, SITE_CLOSED
-from uia_util import (find, find_all, name_of, activate, wait_for,
+from uia_util import (auto, find, find_all, name_of, activate, wait_for,
                       wake_accessibility)
 
 TAB_PREFIX = "Scheduling - Admin"
@@ -318,7 +317,8 @@ def _read_one(doc, skip, cell, account):
         slots = {}
         for row in rows[1:]:
             cells = row.GetChildren()
-            if len(cells) >= 8:
+            # (On a Mac the day-header row is listed again with a blank label.)
+            if len(cells) >= 8 and name_of(cells[0]):
                 slots[name_of(cells[0])] = [name_of(c) for c in cells[1:8]]
         return {"days": days, "slots": slots}
     finally:

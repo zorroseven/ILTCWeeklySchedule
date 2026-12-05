@@ -290,18 +290,34 @@ def enum_top_level_windows():
     return results
 
 
+MAC = sys.platform == "darwin"
+INFLOWW_BUNDLE = "com.infloww.app"
+CHROME_BUNDLE = "com.google.Chrome"
+
+
 def infloww_windows():
+    if MAC:
+        import mac_auto
+        return mac_auto.app_windows(INFLOWW_BUNDLE)
     return [(h, t, c) for h, t, c in enum_top_level_windows()
             if c == "Chrome_WidgetWin_1" and t.startswith("Infloww")
             and "Visual Studio Code" not in t]
 
 
 def chrome_windows():
+    if MAC:
+        import mac_auto
+        return mac_auto.app_windows(CHROME_BUNDLE)
     return [(h, t, c) for h, t, c in enum_top_level_windows()
             if c == "Chrome_WidgetWin_1" and t.endswith(" - Google Chrome")]
 
 
 def find_infloww_launcher():
+    if MAC:
+        for app in ("/Applications/Infloww.app", os.path.expanduser("~/Applications/Infloww.app")):
+            if os.path.isdir(app):
+                return app
+        return None
     env = {"pf": os.environ.get("ProgramFiles", r"C:\Program Files"),
            "pf86": os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
            "local": os.environ.get("LOCALAPPDATA", "")}
@@ -322,7 +338,10 @@ def ensure_infloww_running():
     if not exe:
         return False, INFLOWW_CLOSED
     try:
-        subprocess.Popen([exe], cwd=os.path.dirname(exe), close_fds=True)
+        if MAC:
+            subprocess.Popen(["open", exe], close_fds=True)
+        else:
+            subprocess.Popen([exe], cwd=os.path.dirname(exe), close_fds=True)
     except OSError:
         return False, INFLOWW_CLOSED
     return True, "Infloww was not open - started it."
