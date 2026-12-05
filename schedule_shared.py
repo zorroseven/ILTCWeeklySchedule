@@ -16,12 +16,24 @@ import ctypes
 import datetime
 import subprocess
 
-if getattr(sys, "frozen", False):
+if getattr(sys, "frozen", False) and sys.platform == "darwin":
+    # A Mac app may not write inside itself (and runs from a read-only copy
+    # when just downloaded): settings and logs go in the user's Library.
+    APP_DIR = os.path.expanduser("~/Library/Application Support/ILTC WEEKLY SCHEDULE")
+    os.makedirs(APP_DIR, exist_ok=True)
+elif getattr(sys, "frozen", False):
     APP_DIR = os.path.dirname(sys.executable)
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 CONFIG_FILE = os.path.join(APP_DIR, "schedule_config.json")
+if getattr(sys, "frozen", False) and sys.platform == "darwin" and not os.path.exists(CONFIG_FILE):
+    # First start of a downloaded Mac app: begin with the settings it was
+    # built with (time zone, shift times, creator codes).
+    _starter = os.path.join(getattr(sys, "_MEIPASS", ""), "starter_config.json")
+    if os.path.exists(_starter):
+        import shutil
+        shutil.copyfile(_starter, CONFIG_FILE)
 
 INFLOWW_CLOSED = "Infloww is not open - start Infloww, then try again."
 SITE_CLOSED = ("The scheduling site is not open in Chrome - open "

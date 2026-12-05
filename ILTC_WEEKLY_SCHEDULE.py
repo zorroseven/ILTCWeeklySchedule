@@ -22,6 +22,12 @@ import tempfile
 import threading
 import datetime
 import traceback
+if len(sys.argv) > 1 and sys.argv[1] == "--worker":
+    # The Mac app started as its own worker (see worker_command).
+    import schedule_worker
+    schedule_worker.finish(schedule_worker.main([sys.argv[0]] + sys.argv[2:]))
+    sys.exit(0)
+
 import subprocess
 import webview
 
@@ -77,6 +83,10 @@ threading.excepthook = lambda a: log_to_file(
 
 
 def worker_command(*args):
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        # The Mac app is one program: it runs itself as the worker, so the
+        # worker has the app's Accessibility permission.
+        return [sys.executable, "--worker", *args]
     if getattr(sys, "frozen", False):
         for candidate in (os.path.join(APP_DIR, "worker", _WORKER_NAME),
                           os.path.join(APP_DIR, _WORKER_NAME)):
