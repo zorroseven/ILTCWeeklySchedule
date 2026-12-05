@@ -35,6 +35,30 @@ if getattr(sys, "frozen", False) and sys.platform == "darwin" and not os.path.ex
         import shutil
         shutil.copyfile(_starter, CONFIG_FILE)
 
+
+def _update_from_starter():
+    """A newer Mac download brings the builder's newer creator codes: take
+    each one the user has not changed themselves (still the code the last
+    download brought, or none at all)."""
+    starter_file = os.path.join(getattr(sys, "_MEIPASS", ""), "starter_config.json")
+    try:
+        with open(starter_file, encoding="utf-8") as f:
+            starter = json.load(f).get("codes") or {}
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return
+    codes, before = cfg.setdefault("codes", {}), cfg.get("starter_codes") or {}
+    if before == starter:
+        return
+    for name, code in starter.items():
+        # No record yet = the 1.0 download, whose codes all came from it.
+        if not before or name not in codes or codes[name] == before.get(name):
+            codes[name] = code
+    cfg["starter_codes"] = starter
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=1, ensure_ascii=False)
+
 INFLOWW_CLOSED = "Infloww is not open - start Infloww, then try again."
 SITE_CLOSED = ("The scheduling site is not open in Chrome - open "
                "http://129.153.228.212/modules/scheduling/scheduling.html, log in, then try again.")
@@ -83,6 +107,8 @@ def _default_config():
 
 
 def load_config():
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        _update_from_starter()
     cfg = _default_config()
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
@@ -98,6 +124,8 @@ def load_config():
     for key in ("accounts", "selected"):
         if isinstance(raw.get(key), list):
             cfg[key] = raw[key]
+    if isinstance(raw.get("starter_codes"), dict):
+        cfg["starter_codes"] = raw["starter_codes"]
     return cfg
 
 
