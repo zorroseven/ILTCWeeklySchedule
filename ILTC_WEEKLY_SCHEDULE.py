@@ -266,11 +266,13 @@ class Api:
     def load_accounts(self):
         self._start_job(self._load_accounts)
 
+    # dry_run from the page: true = Preview, false = Run, "wipe" = Test run
+    # (delete every shift of the week, then add the site's schedule).
     def start_numbers(self, first, last, dry_run):
-        self._start_job(self._run_numbers, first, last, bool(dry_run))
+        self._start_job(self._run_numbers, first, last, dry_run is True, dry_run == "wipe")
 
     def start(self, names, dry_run):
-        self._start_job(self._run, [str(n) for n in names], bool(dry_run))
+        self._start_job(self._run, [str(n) for n in names], dry_run is True, dry_run == "wipe")
 
     def stop(self):
         self._stop.set()
@@ -402,7 +404,7 @@ class Api:
         self._footer(f"{len(res['accounts'])} accounts loaded.")
         return True
 
-    def _run_numbers(self, first, last, dry_run):
+    def _run_numbers(self, first, last, dry_run, wipe=False):
         """Run by the site's numbers (the boss's list says "29 to 43"):
         the account list and those accounts' weeks are read in one pass,
         so the numbers mean what the site shows today."""
@@ -430,9 +432,9 @@ class Api:
             self._footer(f"No accounts numbered {first} to {last}.")
             return
         self._log(f"Selected {first} to {last} ({len(picked)}): " + ", ".join(picked), "l-ok")
-        self._run(picked, dry_run, prefetched=res)
+        self._run(picked, dry_run, prefetched=res, wipe=wipe)
 
-    def _run(self, names, dry_run, prefetched=None):
+    def _run(self, names, dry_run, wipe=False, prefetched=None):
         started = time.time()
         cfg = load_config()
         codes, slots, timezone = cfg["codes"], cfg["slots"], cfg["timezone"]
@@ -443,7 +445,9 @@ class Api:
             names = [n for n in names if codes.get(n)]
         if not names:
             return
-        mode = "PREVIEW - nothing will be changed" if dry_run else "RUN - Infloww will be changed"
+        mode = ("PREVIEW - nothing will be changed" if dry_run else
+                "TEST RUN - every shift of the week is deleted, then the site's schedule added" if wipe
+                else "RUN - Infloww will be changed")
         self._log(f"{mode}. {len(names)} account(s). Infloww time zone {timezone}. Times: "
                   + ", ".join(f"{s['name']} {s['start']}-{s['end']}" for s in slots), "l-header")
 
@@ -471,7 +475,7 @@ class Api:
                 continue
             sunday = week_start_from_labels(week["days"])
             jobs.append({"account": name, "code": codes[name], "week": week, "slots": slots,
-                         "week_start": sunday.isoformat() if sunday else None, "dry_run": dry_run,
+                         "week_start": sunday.isoformat() if sunday else None, "dry_run": dry_run, "wipe": wipe,
                          "timezone": timezone, "_n": i})
 
         # Every account in one worker session (Infloww found and readied

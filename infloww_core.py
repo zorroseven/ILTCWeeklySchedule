@@ -943,6 +943,10 @@ def delete_shift(window, shift, only_this=False):
     # Look for a card first whatever `where` said: once other shifts are
     # deleted, one that was behind "+N more" moves out into a card.
     card = _find_card(window, shift)
+    if card is None and MAC:
+        # Right after a delete the column is redrawn: a card can be missing
+        # for a moment ("already gone" while it was there, 2026-12-05).
+        card = wait_for(lambda: _find_card(window, shift), 0.8, poll=0.15)
     for attempt in range(2):
         if card is None:
             break
@@ -1007,12 +1011,52 @@ def _delete_from_card(window, shift, card, only_this):
             raise _NoConfirm("no delete icon in the shift's details")     # retried once
         # edit, delete, close. Rest on the icon first: a click straight in
         # missed on a Mac (2026-12-05).
+        covered = _days_covered(shift, [name_of(n) for n in dfs(tip, 10)
+                                        if n.ControlTypeName == "TextControl"], only_this)
         auto.MoveTo(*center(icons[-2]), moveSpeed=1, waitTime=0.08)
         _trace("delete", shift["employee"], "tip", rect(tip), "icons", [rect(n) for n in icons])
         click(icons[-2], 0.2)
         _trace("   after click: tip", rect(tip) if visible(tip) else None, "boxes",
                [name_of(n)[:30] for n in _portal_texts(window)][:6])
         _confirm_delete(window, only_this)
+        return covered
+
+
+DAY_NAMES_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+
+def _days_covered(shift, texts, only_this):
+    """The week days (shift["day"] numbering) a delete of this shift takes,
+    from its details popup ("Sunday, December 06, 2026" ... "Repeats:",
+    "Weekly on", "Sunday, Tuesday,", "until Dec. 12, 2026"). None when the
+    popup cannot be read."""
+    try:
+        when = next(datetime.datetime.strptime(t.strip(), "%A, %B %d, %Y").date()
+                    for t in texts if re.match(r"^[A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}, \d{4}$", t.strip()))
+    except StopIteration:
+        return None
+    if only_this or "Repeats:" not in texts:
+        return {shift["day"]}
+    i = texts.index("Repeats:")
+    names, until = set(), None
+    for t in texts[i + 1:]:
+        if t.startswith("until"):
+            try:
+                until = datetime.datetime.strptime(t[5:].strip().replace(".", ""), "%b %d, %Y").date()
+            except ValueError:
+                return None
+            break
+        names |= {n.strip() for n in t.replace("Weekly on", "").split(",") if n.strip()}
+    if not names or not names <= set(DAY_NAMES_LONG):
+        return None
+    out = set()
+    for k in range(8):
+        d = when + datetime.timedelta(days=k)
+        if until and d > until:
+            break
+        if DAY_NAMES_LONG[(d.weekday() + 1) % 7] in names:
+            out.add(shift["day"] + k)
+    return out or {shift["day"]}
 
 
 def _more_delete(window, shift, only_this):
@@ -1550,10 +1594,20 @@ def _click_preset(dlg, start, end):
         hi = rect(right[0])[0] if right else dr - 15
         ml, mt, mr, mb = rect(match)
         if mr > ml and ml >= lo - 2 and mr <= hi + 2:
-            if MAC:
-                _PRESET_AT[key] = center(match)
-            click(match, 0.12)
-            return True
+            if not MAC:
+                click(match, 0.12)
+                return True
+            # Checked like the remembered click: a first click that came
+            # too early left Infloww's default 09:00-17:00 (saved that way
+            # on Maddie 2026-12-05).
+            for _ in range(5):
+                click(match, 0.05)
+                if wait_for(lambda: _times_shown(dlg) == [start, end], 0.3, poll=0.05):
+                    _PRESET_AT[key] = center(match)
+                    return True
+                _trace("   first preset click not taken; times show", _times_shown(dlg))
+            raise InflowwError(f"the {start}-{end} time button did not set the times "
+                               f"(the form shows {_times_shown(dlg)})")
         if right and (mr <= ml or mr > hi + 2):
             # Partly under the right arrow ("6:00 PM-2:0..."), which
             # swallows clicks: one arrow click brings it in. Follow this
@@ -2219,6 +2273,12 @@ def _create_shift_fast(window, group, sunday, crosses):
                          and not group.get("until_saturday")) else 6
             _set_date(until, (sunday + datetime.timedelta(days=last)).isoformat())
             lap("end date")
+        if MAC and _times_shown(dlg) != [group["start"], group["end"]]:
+            # Last look before saving: never save other times than the site's.
+            _trace("   times changed before OK:", _times_shown(dlg))
+            if not _click_preset(dlg, group["start"], group["end"]):
+                raise InflowwError(f"the form shows {_times_shown(dlg)}, not "
+                                   f"{group['start']}-{group['end']}")
         _invoke(_button(dlg, "OK"), 0.05, 'the form OK button')
 
         state = _after_ok(window, poll=0.04 if MAC else 0.08, confirm_wait=0.05)

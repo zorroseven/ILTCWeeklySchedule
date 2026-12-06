@@ -137,6 +137,15 @@ testing: `schedule_worker.py --pick job.json` (read the site) and
     schedule_worker makes Saturday-only shifts last (fewer page turns).
     Maddie real run: refill from empty 36.5 s, 2 wrong shifts fixed 23.8 s,
     a check with nothing to do 10.5 s (site reading not counted).
+  - Test run button (app): wipes EVERY shift of the week (job "wipe"),
+    last week's Sunday Main put back as it was, then the site's full
+    schedule; logs "wiped in" / "filled in". Maddie: 32 s + 25 s.
+  - A delete reads the shift's popup ("Repeats: Weekly on ..., until ...")
+    to know which days it took (_days_covered); delete_wrong deletes a
+    second old repeat right away instead of after a refresh.
+  - The FIRST click on a time button was unchecked and once saved
+    Infloww's default 09:00-17:00 (Piikac on Maddie): every preset click
+    is now checked, and the times are checked once more before OK.
 - Verified 2026-12-05: accounts 29-33 cleared and rebuilt from the site
   (all five read back right after a few passes; ~95 s per account from
   empty). Earlier: a real Run on Zoey (UTC+01:00) - delete all future,

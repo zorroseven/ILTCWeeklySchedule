@@ -159,6 +159,8 @@
     <div class="actions">
       <button id="previewBtn" onclick="start(true)">Preview (no changes)</button>
       <button id="runBtn" class="btn-primary" onclick="start(false)">Run</button>
+      <button id="testBtn" class="btn-danger" onclick="testRun(this)"
+        title="Deletes EVERY shift of the selected accounts' week, then adds the site's schedule - to time a full refill">Test run (wipe + refill)</button>
       <button id="stopBtn" class="btn-danger" onclick="pywebview.api.stop()" disabled>Stop</button>
       <span style="flex:1"></span>
       <button onclick="document.getElementById('log').innerHTML='';pywebview.api.clear_panel_log()">Clear log</button>
@@ -283,6 +285,19 @@ function clearNumbers() {
   document.getElementById('numTo').value = '';
 }
 
+// Test run deletes everything first: the first click only arms it.
+let testArmed = null;
+function testRun(btn) {
+  if (!testArmed) {
+    btn.textContent = 'Click again: delete ALL, then refill';
+    testArmed = setTimeout(() => { testArmed = null; btn.textContent = 'Test run (wipe + refill)'; }, 4000);
+    return;
+  }
+  clearTimeout(testArmed); testArmed = null;
+  btn.textContent = 'Test run (wipe + refill)';
+  start('wipe');
+}
+
 function start(dry) {
   // Numbers typed: read the site's list fresh, select those, then run.
   const a = document.getElementById('numFrom').value.trim();
@@ -311,7 +326,7 @@ function setFooter(text) { document.getElementById('footer').textContent = text;
 
 function setRunning(on) {
   running = on;
-  ['previewBtn', 'runBtn', 'loadBtn'].forEach(id => document.getElementById(id).disabled = on);
+  ['previewBtn', 'runBtn', 'testBtn', 'loadBtn'].forEach(id => document.getElementById(id).disabled = on);
   document.getElementById('stopBtn').disabled = !on;
   document.getElementById('dot').classList.toggle('on', on);
 }
