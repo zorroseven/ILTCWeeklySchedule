@@ -53,7 +53,7 @@ app = BUNDLE(
     bundle_identifier='com.iltc.weeklyschedule',
     info_plist={
         'CFBundleDisplayName': 'ILTC WEEKLY SCHEDULE',
-        'CFBundleShortVersionString': '1.4',
+        'CFBundleShortVersionString': '1.5',
         'NSHighResolutionCapable': True,
         'LSMinimumSystemVersion': '11.0',
         'NSAppleEventsUsageDescription': 'Reads the scheduling site in Chrome and fills in Infloww.',

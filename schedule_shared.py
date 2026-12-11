@@ -90,7 +90,7 @@ DEFAULT_CODES = {
     "ika": "IKA", "Emma Louise": "EMMA", "Vixen": "VIX", "Bellbo": "BELL",
     "Eva Elfie": "EVA", "Morgpie": "MP", "Effy": "EFFY", "Queen Kalin": "QUE",
     "Buttercup": "BUT", "Mia Waifu": "MIA", "Maddie": "MAD", "Lela": "LELA",
-    "Rita": "RIT", "Tori Page": "TOR", "Cluelo Paid": "CLU", "Zoey": "ZOEY",
+    "Rita": "RIT", "Tori Page": "TOR", "Cluelo Paid": "CLU", "Zoey": "ZOEY VIP",
     "Trippie Bri": "TRI", "Asianbunny": "AB", "Colleen": "COL", "Lindsay": "LIN",
     "Bianca": "BIA", "Savannah Skye": "SAV", "Spooky": "SPK", "Undead Em": "UND",
     "Ella": "ELLA", "Adriana Chechik": "ADR", "Lavender": "LAV", "Antje": "ANT",
