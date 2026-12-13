@@ -234,16 +234,28 @@ def _close_boxes(window, wait=1.0):
 def _open_employees_item(window, item, arrived):
     """Employees in the sidebar > `item` ("Shift schedule" / "Manage
     employees"), then wait for `arrived(window)`."""
-    employees = find(window, lambda n: n.ControlTypeName == "MenuItemControl"
-                     and name_of(n) == "Employees" and visible(n))
+    menu = lambda name: find(window, lambda n: n.ControlTypeName == "MenuItemControl"
+                             and name_of(n) == name and visible(n))
+    employees = menu("Employees")
+    if employees is None and menu("Dashboard") is not None:
+        # Some other screen is showing: go to Infloww's home first.
+        click(menu("Dashboard"), 1.5)
+        employees = wait_for(lambda: menu("Employees"), 5)
     if employees is None:
         raise InflowwError('could not find "Employees" in Infloww\'s sidebar')
-    # Hovering Employees opens a submenu: Manage employees / Shift schedule.
-    hover(*center(employees), settle=1.0)
-    link = wait_for(lambda: find(window, lambda n: n.ControlTypeName == "MenuItemControl"
-                                 and name_of(n) == item and visible(n)), 5)
+    link = menu(item)              # the Employees section may be open already
+    if link is None and not MAC:
+        # Windows: hovering Employees opens a submenu: Manage employees /
+        # Shift schedule.
+        hover(*center(employees), settle=1.0)
+        link = wait_for(lambda: menu(item), 5)
     if link is None:
-        raise InflowwError(f'hovering "Employees" did not show "{item}"')
+        # A just-started Infloww (seen on a Mac 2026-12-13) has Employees as
+        # a closed section in the sidebar: a click opens it.
+        click(employees, 0.5)
+        link = wait_for(lambda: menu(item), 5)
+    if link is None:
+        raise InflowwError(f'opening "Employees" in Infloww\'s sidebar did not show "{item}"')
     click(link, 2.0)
     if wait_for(lambda: arrived(window), 8) is None:
         raise InflowwError(f"could not open Employees > {item} in Infloww")

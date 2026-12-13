@@ -137,6 +137,13 @@ testing: `schedule_worker.py --pick job.json` (read the site) and
     schedule_worker makes Saturday-only shifts last (fewer page turns).
     Maddie real run: refill from empty 36.5 s, 2 wrong shifts fixed 23.8 s,
     a check with nothing to do 10.5 s (site reading not counted).
+  - Remove model weekly button (app, job "remove"): the Test run's
+    deleting with nothing added after (last week's Sunday Main is put
+    back; next Sunday's early shift is deleted even with no site Main).
+    Runs on accounts the site has blank too.
+  - A just-started Infloww (Mac) shows Employees as a closed sidebar
+    section: hovering shows nothing, a click opens it
+    (_open_employees_item; Dashboard first if Employees is not there).
   - Test run button (app): wipes EVERY shift of the week (job "wipe"),
     last week's Sunday Main put back as it was, then the site's full
     schedule; logs "wiped in" / "filled in". Maddie: 32 s + 25 s.

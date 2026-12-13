@@ -272,7 +272,8 @@ def run_sync(job):
     try:
         return _sync(inf, result, code, sunday, desired, crosses, dry,
                      job.get("timezone") or DEFAULT_TIMEZONE, job.get("check_zone", True), slots,
-                     wipe=bool(job.get("wipe")) and not dry)
+                     wipe=bool(job.get("wipe")) and not dry,
+                     remove=bool(job.get("remove")) and not dry)
     except Exception as e:
         # Keep what was already done - the log of a half-finished account
         # is exactly what is needed to check it by hand.
@@ -281,7 +282,8 @@ def run_sync(job):
         return result
 
 
-def _sync(inf, result, code, sunday, desired, crosses, dry, timezone, check_zone=True, slots=(), wipe=False):
+def _sync(inf, result, code, sunday, desired, crosses, dry, timezone, check_zone=True, slots=(), wipe=False,
+          remove=False):
     ok, message = ensure_infloww_running()
     if not ok:
         result["error"] = message
@@ -299,7 +301,8 @@ def _sync(inf, result, code, sunday, desired, crosses, dry, timezone, check_zone
         result["zone_was"] = was
         if not was.endswith("(top bar)") and was != inf.FIXED_ZONES.get(timezone, was):
             log(f"switched Infloww's time zone from {was} to {timezone} while working")
-    return _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slots, wipe)
+    return _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slots, wipe or remove,
+                         remove)
 
 
 def run_zone(job):
@@ -313,9 +316,13 @@ def run_zone(job):
     return {"ok": True}
 
 
-def _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slots=(), wipe=False):
+def _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slots=(), wipe=False,
+                  remove=False):
     """`wipe` (the app's Test run): delete EVERY shift of the week, right or
-    not, then add the site's whole schedule - to time a full refill."""
+    not, then add the site's whole schedule - to time a full refill.
+    `remove` (Remove model weekly): the same deleting, and nothing added
+    but last week's Sunday Main, put back as it was."""
+    what = "REMOVE" if remove else "TEST RUN"
     inf.open_shift_schedule(window)
     creator = inf.select_creator(window, code)
     result["creator"] = creator
@@ -355,7 +362,7 @@ def _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slot
         # Everything goes, last week's Sunday Main too - and that one is
         # put back as it was (it is last week's, not on this week's site).
         carry = (carry_ok + carry_old)[:1]
-        full, _ = plan_sync(desired, [])
+        full, _ = plan_sync(desired, []) if not remove else ([], [])
         creates = [{"employee": x["employee"], "slot": carry_slot["name"], "start": carry_slot["start"],
                     "end": carry_slot["end"], "days": [0], "repeat": False} for x in carry] + full
         deletes = list(raw)
@@ -406,18 +413,18 @@ def _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slot
         if deletes:
             log(f"{len(deletes)} still wrong after deleting - another pass")
     if wipe:
-        if spill:
+        if spill or remove:
             _next_sunday(inf, window, creator, code, sunday, spill, crosses, slots, checked, result,
                          wipe=True, deletes_only=True)
             inf.go_to_week(window, sunday)
             inf.forget_cells(window)
         if deletes:
-            log(f"TEST RUN: {len(deletes)} shift(s) would not go - nothing added")
-            result["failed"].append(f"test run: {len(deletes)} shift(s) left after deleting")
+            log(f"{what}: {len(deletes)} shift(s) would not go - nothing added")
+            result["failed"].append(f"{what.lower()}: {len(deletes)} shift(s) left after deleting")
             result["remaining"] = {"creates": [_fmt_group(g) for g in creates],
                                    "deletes": [_fmt(x) for x in deletes]}
             return result
-        log(f"TEST RUN: wiped in {time.time() - t_wipe:.1f} s")
+        log(f"{what}: wiped in {time.time() - t_wipe:.1f} s")
     t_fill = time.time()
     todo = _split_overnight_saturday(split_for_clock_change(creates, sunday, crosses), crosses)
     # A Saturday on its own can be on the calendar's next page (when its
@@ -433,9 +440,9 @@ def _sync_in_zone(inf, window, result, code, sunday, desired, crosses, dry, slot
             result["failed"].append(f"create {_fmt_group(g)}: {e}")
             log(f"FAILED to create {_fmt_group(g)}: {e}")
 
-    if spill:
+    if spill and not remove:
         _next_sunday(inf, window, creator, code, sunday, spill, crosses, slots, checked, result)
-    if wipe:
+    if wipe and not remove:
         log(f"TEST RUN: filled in {time.time() - t_fill:.1f} s")
 
     failed = [f.partition(": ")[0] for f in result["failed"]]

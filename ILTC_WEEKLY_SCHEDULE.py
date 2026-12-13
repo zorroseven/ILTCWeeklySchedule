@@ -147,6 +147,11 @@ def _nothing(name, reason):
     return {"name": name, "state": "nothing", "done": [], "missing": [["not started", reason]]}
 
 
+def _wipe_mode(dry_run):
+    """The page's "wipe" (Test run) or "remove" (Remove model weekly), else False."""
+    return dry_run if dry_run in ("wipe", "remove") else False
+
+
 def _outcome(name, r, dry_run):
     """One account's result sorted into what went through and what did
     not: {name, state: done|partial|nothing, done: [...], missing:
@@ -267,12 +272,13 @@ class Api:
         self._start_job(self._load_accounts)
 
     # dry_run from the page: true = Preview, false = Run, "wipe" = Test run
-    # (delete every shift of the week, then add the site's schedule).
+    # (delete every shift of the week, then add the site's schedule),
+    # "remove" = Remove model weekly (delete every shift of the week).
     def start_numbers(self, first, last, dry_run):
-        self._start_job(self._run_numbers, first, last, dry_run is True, dry_run == "wipe")
+        self._start_job(self._run_numbers, first, last, dry_run is True, _wipe_mode(dry_run))
 
     def start(self, names, dry_run):
-        self._start_job(self._run, [str(n) for n in names], dry_run is True, dry_run == "wipe")
+        self._start_job(self._run, [str(n) for n in names], dry_run is True, _wipe_mode(dry_run))
 
     def stop(self):
         self._stop.set()
@@ -446,7 +452,10 @@ class Api:
         if not names:
             return
         mode = ("PREVIEW - nothing will be changed" if dry_run else
-                "TEST RUN - every shift of the week is deleted, then the site's schedule added" if wipe
+                "TEST RUN - every shift of the week is deleted, then the site's schedule added"
+                if wipe == "wipe" else
+                "REMOVE MODEL WEEKLY - every shift of the week is deleted, nothing added "
+                "(last week's Sunday Main stays)" if wipe == "remove"
                 else "RUN - Infloww will be changed")
         self._log(f"{mode}. {len(names)} account(s). Infloww time zone {timezone}. Times: "
                   + ", ".join(f"{s['name']} {s['start']}-{s['end']}" for s in slots), "l-header")
@@ -468,14 +477,15 @@ class Api:
                 outcomes.append(_nothing(name, f"could not read the site - {errors.get(name)}"))
                 continue
             week = weeks[name]
-            if not desired_shifts(week, slots):
+            if not desired_shifts(week, slots) and wipe != "remove":
                 self._log(f"[{i}/{len(names)}] {name}: the site has nobody on this account this week "
                           "- skipped (not deleting everything off a blank week)", "l-warn")
                 outcomes.append(_nothing(name, "the site has nobody on this account this week - skipped"))
                 continue
             sunday = week_start_from_labels(week["days"])
             jobs.append({"account": name, "code": codes[name], "week": week, "slots": slots,
-                         "week_start": sunday.isoformat() if sunday else None, "dry_run": dry_run, "wipe": wipe,
+                         "week_start": sunday.isoformat() if sunday else None, "dry_run": dry_run,
+                         "wipe": wipe == "wipe", "remove": wipe == "remove",
                          "timezone": timezone, "_n": i})
 
         # Every account in one worker session (Infloww found and readied
